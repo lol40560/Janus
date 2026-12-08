@@ -1,0 +1,14 @@
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/schemas/
+.DS_Store
+*.dmg
+*.zip
+*.app
+*.tar.gz
+__pycache__/
+*.pyc
+*.log
+.env
+.env.*

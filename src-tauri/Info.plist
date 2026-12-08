@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>Janus</string>
+  <key>CFBundleDisplayName</key>
+  <string>Janus</string>
+  <key>LSUIElement</key><true/>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Janus reads the current Spotify track and controls playback from the Music tab.</string>
+  <key>NSCalendarsUsageDescription</key>
+  <string>Janus shows events for the dates you view and saves time blocks to the calendar you choose.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key>
+  <string>Janus shows events for the dates you view and saves time blocks to the calendar you choose.</string>
+  <key>NSRemindersUsageDescription</key>
+  <string>Janus shows reminders for the dates you view and synchronizes completion with Apple Reminders.</string>
+  <key>NSRemindersFullAccessUsageDescription</key>
+  <string>Janus shows reminders for the dates you view and synchronizes completion with Apple Reminders.</string>
+</dict>
+</plist>
