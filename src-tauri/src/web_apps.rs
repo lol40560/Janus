@@ -380,12 +380,14 @@ fn browser_window<'a>(
 ) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
     let nested_app = app.clone();
     let nested_storage = storage.to_path_buf();
-    WebviewWindowBuilder::new(app, label, WebviewUrl::External(address))
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(address))
         .data_directory(storage.to_path_buf())
         .center()
         .accept_first_mouse(true)
-        .disable_drag_drop_handler()
-        .allow_link_preview(false)
+        .disable_drag_drop_handler();
+    #[cfg(target_os = "macos")]
+    let builder = builder.allow_link_preview(false);
+    builder
         .on_navigation(allowed_navigation)
         .on_new_window(move |url, features| {
             open_popup(&nested_app, owner, &nested_storage, url, features)
@@ -515,7 +517,6 @@ fn open_child(app: &AppHandle, item: &WebApp, bounds: Bounds) -> Result<Webview,
         .focused(false)
         .accept_first_mouse(true)
         .disable_drag_drop_handler()
-        .allow_link_preview(false)
         .on_navigation(allowed_navigation)
         .on_new_window(move |url, features| {
             if VIEWS.with(|views| views.borrow().visible != Some(owner)) {
@@ -523,6 +524,10 @@ fn open_child(app: &AppHandle, item: &WebApp, bounds: Bounds) -> Result<Webview,
             }
             open_popup(&popup_app, owner, &popup_storage, url, features)
         });
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.allow_link_preview(false);
+    }
     if let Some(agent) = agent {
         builder = builder.user_agent(agent);
     }

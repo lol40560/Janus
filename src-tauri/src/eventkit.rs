@@ -91,15 +91,11 @@ async fn request<T: DeserializeOwned>(operation: u32, args: Value) -> Result<T, 
 }
 
 #[cfg(not(target_os = "macos"))]
-async fn request<T: DeserializeOwned>(_operation: u32, _args: Value) -> Result<T, String>
-where
-    T: Default,
-{
+use serde::de::DeserializeOwned;
+#[cfg(not(target_os = "macos"))]
+async fn request<T: DeserializeOwned + Default>(_operation: u32, _args: Value) -> Result<T, String> {
     Err("Apple Calendar and Reminders are only available on macOS.".into())
 }
-
-#[cfg(not(target_os = "macos"))]
-use serde::de::DeserializeOwned;
 
 #[tauri::command]
 pub fn calendar_settings(app: AppHandle) -> Result<CalendarSettings, String> {

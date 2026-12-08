@@ -1,7 +1,8 @@
 use crate::panel::ScreenSample;
 use std::ffi::c_void;
+use windows_core::BOOL;
 use windows::Win32::{
-    Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::{
         EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
         MonitorFromPoint,

@@ -86,8 +86,12 @@ pub fn focus_chime() {
     }
 }
 
+fn credential_target_str(account: &str) -> String {
+    format!("Janus:remote-ai:{account}")
+}
+
 fn credential_target(account: &str) -> HSTRING {
-    HSTRING::from(format!("Janus:remote-ai:{account}"))
+    HSTRING::from(credential_target_str(account))
 }
 
 pub fn key_read(account: &str) -> Result<Option<String>, String> {
@@ -134,8 +138,11 @@ pub fn key_write(account: &str, bytes: &[u8]) -> Result<(), String> {
             }
         }
     }
-    let mut target_utf16: Vec<u16> = target.as_wide().to_vec();
-    target_utf16.push(0);
+    use std::os::windows::ffi::OsStrExt;
+    let mut target_utf16: Vec<u16> = std::ffi::OsStr::new(&credential_target_str(account))
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
     let mut blob = bytes.to_vec();
     let cred = CREDENTIALW {
         Type: CRED_TYPE_GENERIC,

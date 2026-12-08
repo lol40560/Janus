@@ -152,7 +152,6 @@ fn main() {
                     .skip_taskbar(true)
                     .always_on_top(true)
                     .shadow(false)
-                    .allow_link_preview(false)
                     .build()?;
 
                 let hwnd = host.hwnd()?.0;
@@ -183,6 +182,7 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("failed to build Janus")
         .run(|app, event| match event {
+            #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => panel::reveal(),
             tauri::RunEvent::Exit => {
                 llm::uninstall_local_lifecycle();
