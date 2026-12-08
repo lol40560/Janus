@@ -4,14 +4,15 @@ use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    ffi::c_void,
     fs,
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     sync::{mpsc, Arc, Mutex, RwLock},
     time::{Duration, Instant, UNIX_EPOCH},
 };
+#[cfg(target_os = "macos")]
+use std::ffi::c_void;
 use tauri::{AppHandle, Emitter, Manager, State};
+#[cfg(target_os = "macos")]
 use tokio::sync::oneshot;
 
 const SETTING: &str = "watched_media_folders";
@@ -71,15 +72,52 @@ pub struct MediaLibrary {
     pub thumbnails: Arc<tokio::sync::Semaphore>,
 }
 
+fn path_bytes(path: &Path) -> Vec<u8> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        path.as_os_str().as_bytes().to_vec()
+    }
+    #[cfg(not(unix))]
+    {
+        path.to_string_lossy().as_bytes().to_vec()
+    }
+}
+
 fn file_version(metadata: &fs::Metadata) -> String {
-    format!(
-        "{}-{}-{}-{}-{}",
-        metadata.mtime(),
-        metadata.mtime_nsec(),
-        metadata.len(),
-        metadata.dev(),
-        metadata.ino()
-    )
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        format!(
+            "{}-{}-{}-{}-{}",
+            metadata.mtime(),
+            metadata.mtime_nsec(),
+            metadata.len(),
+            metadata.dev(),
+            metadata.ino()
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let modified = metadata
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or((0, 0), |d| (d.as_secs(), d.subsec_nanos()));
+        let created = metadata
+            .created()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or((0, 0), |d| (d.as_secs(), d.subsec_nanos()));
+        format!(
+            "{}-{}-{}-{}-{}",
+            modified.0,
+            modified.1,
+            metadata.len(),
+            created.0,
+            created.1
+        )
+    }
 }
 
 impl MediaLibrary {
@@ -188,7 +226,7 @@ fn scan(folders: &[PathBuf], unwatched: &[PathBuf]) -> Recent {
                 .max()
                 .unwrap_or(0);
             result.items.push(MediaItem {
-                id: URL_SAFE_NO_PAD.encode(Sha256::digest(path.as_os_str().as_bytes())),
+                id: URL_SAFE_NO_PAD.encode(Sha256::digest(path_bytes(&path))),
                 version: file_version(&metadata),
                 timestamp,
                 name: entry.file_name().to_string_lossy().into_owned(),
@@ -279,7 +317,9 @@ fn watch(
     }
 }
 
+#[cfg(target_os = "macos")]
 type FolderReply = oneshot::Sender<Vec<PathBuf>>;
+#[cfg(target_os = "macos")]
 extern "C" {
     fn rail_choose_media_folders(
         context: *mut c_void,
@@ -307,22 +347,34 @@ pub fn media_list(library: State<'_, MediaLibrary>) -> Result<Recent, String> {
 
 #[tauri::command]
 pub async fn media_choose_folders(app: AppHandle) -> Result<Vec<PathBuf>, String> {
-    unsafe extern "C" fn complete(context: *mut c_void, bytes: *const u8, size: usize) {
-        let reply = unsafe { Box::from_raw(context.cast::<FolderReply>()) };
-        let paths = if size == 0 {
-            Vec::new()
-        } else {
-            serde_json::from_slice(unsafe { std::slice::from_raw_parts(bytes, size) })
-                .unwrap_or_default()
-        };
-        let _ = reply.send(paths);
-    }
-    let (tx, rx) = oneshot::channel::<Vec<PathBuf>>();
-    app.run_on_main_thread(move || unsafe {
-        rail_choose_media_folders(Box::into_raw(Box::new(tx)).cast(), complete)
+    #[cfg(target_os = "macos")]
+    let picked = {
+        unsafe extern "C" fn complete(context: *mut c_void, bytes: *const u8, size: usize) {
+            let reply = unsafe { Box::from_raw(context.cast::<FolderReply>()) };
+            let paths = if size == 0 {
+                Vec::new()
+            } else {
+                serde_json::from_slice(unsafe { std::slice::from_raw_parts(bytes, size) })
+                    .unwrap_or_default()
+            };
+            let _ = reply.send(paths);
+        }
+        let (tx, rx) = oneshot::channel::<Vec<PathBuf>>();
+        app.run_on_main_thread(move || unsafe {
+            rail_choose_media_folders(Box::into_raw(Box::new(tx)).cast(), complete)
+        })
+        .map_err(|error| error.to_string())?;
+        rx.await.map_err(|_| "The folder dialog did not return")?
+    };
+    #[cfg(target_os = "windows")]
+    let picked = tauri::async_runtime::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .set_title("Watched Media Folder")
+            .pick_folders()
+            .unwrap_or_default()
     })
+    .await
     .map_err(|error| error.to_string())?;
-    let picked = rx.await.map_err(|_| "The folder dialog did not return")?;
     let library = app.state::<MediaLibrary>();
     let mut current = library
         .folders

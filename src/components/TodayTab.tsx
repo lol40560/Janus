@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { isWindows } from '../platform';
 import type { CalendarEvent, Reminder, Task, TaskTarget } from '../rail';
 import { TASK_DRAG_TYPE } from './EdgeTimeline';
 import { Icon } from './Icon';
@@ -92,7 +93,11 @@ export function TodayTab({ tasks, reminders, events, add, complete, completeRemi
             </li>
           ))}
         </ul>
-        {!tasks.length && !reminders.length && <p className="shelf-empty">Add a task or enable Apple Reminders in Settings.</p>}
+        {!tasks.length && !reminders.length && (
+          <p className="shelf-empty">
+            {isWindows ? 'Add a task above to plan your day.' : 'Add a task or enable Apple Reminders in Settings.'}
+          </p>
+        )}
       </div>
     </section>
   );

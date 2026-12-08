@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod capture;
 mod colab;
 mod db;
@@ -13,6 +15,10 @@ mod today;
 mod tray;
 mod watcher;
 mod web_apps;
+#[cfg(target_os = "windows")]
+mod windows_panel;
+#[cfg(target_os = "windows")]
+mod windows_platform;
 
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
@@ -96,6 +102,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(panel::shortcuts())
         .setup(|app| {
+            #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let app_data = app.path().app_data_dir()?;
             app.manage(db::ShelfStore::open(app_data.clone())?);
@@ -108,28 +115,53 @@ fn main() {
             eventkit::start(app.handle().clone());
             tray::install(app.handle())?;
 
-            // Tauri owns the trusted webview and IPC. The actual visible window is
-            // a separate NSPanel initialized with the non-activating style mask.
-            let host = WebviewWindowBuilder::new(app, panel::LABEL, WebviewUrl::default())
-                .title("Janus")
-                .inner_size(332.0, 640.0)
-                .visible(false)
-                .focused(false)
-                // Wry overrides acceptsFirstMouse: on the WKWebView itself.
-                .accept_first_mouse(true)
-                .decorations(false)
-                .transparent(true)
-                .disable_drag_drop_handler()
-                .allow_link_preview(false)
-                .build()?;
+            #[cfg(target_os = "macos")]
+            {
+                // Tauri owns the trusted webview and IPC. The actual visible window is
+                // a separate NSPanel initialized with the non-activating style mask.
+                let host = WebviewWindowBuilder::new(app, panel::LABEL, WebviewUrl::default())
+                    .title("Janus")
+                    .inner_size(332.0, 640.0)
+                    .visible(false)
+                    .focused(false)
+                    // Wry overrides acceptsFirstMouse: on the WKWebView itself.
+                    .accept_first_mouse(true)
+                    .decorations(false)
+                    .transparent(true)
+                    .disable_drag_drop_handler()
+                    .allow_link_preview(false)
+                    .build()?;
 
-            let handle = app.handle().clone();
-            host.with_webview(move |webview| {
-                if let Err(error) = panel::install(handle.clone(), webview.inner()) {
+                let handle = app.handle().clone();
+                host.with_webview(move |webview| {
+                    if let Err(error) = panel::install(handle.clone(), webview.inner()) {
+                        eprintln!("Janus could not initialize its native panel: {error}");
+                        handle.exit(1);
+                    }
+                })?;
+            }
+            #[cfg(target_os = "windows")]
+            {
+                let host = WebviewWindowBuilder::new(app, panel::LABEL, WebviewUrl::default())
+                    .title("Janus")
+                    .inner_size(332.0, 640.0)
+                    .visible(false)
+                    .focused(false)
+                    .decorations(false)
+                    .transparent(true)
+                    .skip_taskbar(true)
+                    .always_on_top(true)
+                    .shadow(false)
+                    .allow_link_preview(false)
+                    .build()?;
+
+                let hwnd = host.hwnd()?.0;
+                let handle = app.handle().clone();
+                if let Err(error) = panel::install(handle.clone(), hwnd) {
                     eprintln!("Janus could not initialize its native panel: {error}");
                     handle.exit(1);
                 }
-            })?;
+            }
             Ok(())
         })
         .on_window_event(|window, event| {

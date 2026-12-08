@@ -15,8 +15,14 @@ const MINUTE: u64 = 60_000;
 const MAX_DURATION: u64 = 720 * MINUTE;
 const BREAK: u64 = 5 * MINUTE;
 
+#[cfg(target_os = "macos")]
 extern "C" {
     fn rail_focus_chime();
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn rail_focus_chime() {
+    crate::windows_platform::focus_chime();
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

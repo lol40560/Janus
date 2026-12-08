@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent as ReactDragEvent, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
+import { shortcuts } from '../platform';
 import type { FocusAction, FocusTimer, TaskTarget } from '../rail';
 import { Countdown } from './FocusTimer';
 import { Icon } from './Icon';
@@ -321,7 +322,7 @@ export function EdgeTimeline({ expanded, presented, day, currentDay, pointerHove
           onClick={() => setPeekFor(showTimer ? focusTimer.id : undefined)}>
           <Icon name={showTimer ? 'calendar' : 'timer'} /><span>{showTimer ? 'Schedule' : 'Timer'}</span>
         </button> : <button type="button" className="timeline-tool" aria-label="Quick focus"
-          aria-expanded={quickOpen} title="Quick focus (⌘⇧F)" onClick={onQuickStart}>
+          aria-expanded={quickOpen} title={`Quick focus (${shortcuts.focus})`} onClick={onQuickStart}>
           <Icon name="play" /><span>Focus</span>
         </button>}
       </div>

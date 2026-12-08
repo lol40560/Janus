@@ -8,18 +8,24 @@ use serde::{Deserialize, Serialize};
 use std::{
     cell::RefCell,
     collections::HashMap,
-    ffi::{c_char, c_void, CStr, CString},
+    ffi::c_void,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+#[cfg(target_os = "macos")]
+use std::{
+    ffi::{c_char, CStr, CString},
     process::{Command, Stdio},
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        OnceLock,
-    },
+    sync::OnceLock,
 };
 use tauri::{
     webview::{NewWindowFeatures, NewWindowResponse, WebviewBuilder, WebviewWindowBuilder},
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Webview, WebviewUrl, WindowEvent,
 };
+#[cfg(target_os = "windows")]
+use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings2;
+#[cfg(target_os = "windows")]
+use windows_core::{Interface, HSTRING};
 
 const WEB_PROFILE: &[u8; 16] = b"edge-rail-web-v1";
 const MOBILE_AGENT: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1";
@@ -27,6 +33,7 @@ const QUERY: &str = "SELECT id,title,url,mobile,builtin FROM web_apps";
 const POPUP_PREFIX: &str = "web-popup-";
 static NEXT_POPUP: AtomicU64 = AtomicU64::new(1);
 
+#[cfg(target_os = "macos")]
 extern "C" {
     fn rail_browser_action(browser: *mut c_void, action: u32);
     fn rail_browser_user_agent(browser: *mut c_void, agent: *const c_char);
@@ -223,7 +230,20 @@ pub fn web_app_save(app: AppHandle, draft: WebAppDraft) -> Result<WebApp, String
         if let Some(view) = child(id) {
             if before.url != updated.url || before.mobile != updated.mobile {
                 let address = web_url(&updated.url)?;
-                set_user_agent(&view, user_agent(&address, updated.mobile))?;
+                let next_agent = user_agent(&address, updated.mobile);
+                #[cfg(target_os = "windows")]
+                if next_agent.is_none() && before.mobile {
+                    if let Some(ptr) = panel::browser_panel() {
+                        hide_visible(Some(id), ptr);
+                    }
+                    if let Some(removed) =
+                        VIEWS.with(|views| views.borrow_mut().children.remove(&id))
+                    {
+                        let _ = removed.close();
+                    }
+                    return Ok(updated);
+                }
+                set_user_agent(&view, next_agent)?;
                 if before.url != updated.url {
                     view.navigate(address).map_err(|error| error.to_string())?;
                 } else {
@@ -280,35 +300,61 @@ fn user_agent(address: &Url, mobile: bool) -> Option<&'static str> {
         return None;
     }
 
-    // Spotify serves an app launcher when WebKit's default user agent has no
-    // browser identifier, even on a webview with working FairPlay.
-    static DESKTOP_AGENT: OnceLock<Option<String>> = OnceLock::new();
-    DESKTOP_AGENT
-        .get_or_init(|| {
-            let mut buffer = [0u8; 256];
-            if !unsafe { rail_safari_user_agent(buffer.as_mut_ptr().cast(), buffer.len()) } {
-                return None;
-            }
-            CStr::from_bytes_until_nul(&buffer)
-                .ok()?
-                .to_str()
-                .ok()
-                .map(str::to_owned)
-        })
-        .as_deref()
+    #[cfg(target_os = "macos")]
+    {
+        // Spotify serves an app launcher when WebKit's default user agent has no
+        // browser identifier, even on a webview with working FairPlay.
+        static DESKTOP_AGENT: OnceLock<Option<String>> = OnceLock::new();
+        DESKTOP_AGENT
+            .get_or_init(|| {
+                let mut buffer = [0u8; 256];
+                if !unsafe { rail_safari_user_agent(buffer.as_mut_ptr().cast(), buffer.len()) } {
+                    return None;
+                }
+                CStr::from_bytes_until_nul(&buffer)
+                    .ok()?
+                    .to_str()
+                    .ok()
+                    .map(str::to_owned)
+            })
+            .as_deref()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
 }
 
 fn set_user_agent(view: &Webview, agent: Option<&str>) -> Result<(), String> {
-    let agent = agent.map(|agent| CString::new(agent).expect("valid user agent"));
-    view.with_webview(move |native| unsafe {
-        rail_browser_user_agent(
-            native.inner(),
-            agent
-                .as_ref()
-                .map_or(std::ptr::null(), |value| value.as_ptr()),
-        );
-    })
-    .map_err(|error| error.to_string())
+    #[cfg(target_os = "macos")]
+    {
+        let agent = agent.map(|agent| CString::new(agent).expect("valid user agent"));
+        view.with_webview(move |native| unsafe {
+            rail_browser_user_agent(
+                native.inner(),
+                agent
+                    .as_ref()
+                    .map_or(std::ptr::null(), |value| value.as_ptr()),
+            );
+        })
+        .map_err(|error| error.to_string())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let Some(agent) = agent.map(str::to_owned) else {
+            return Ok(());
+        };
+        view.with_webview(move |native| unsafe {
+            if let Ok(core) = native.controller().CoreWebView2() {
+                if let Ok(settings) = core.Settings() {
+                    if let Ok(settings2) = settings.cast::<ICoreWebView2Settings2>() {
+                        let _ = settings2.SetUserAgent(&HSTRING::from(agent));
+                    }
+                }
+            }
+        })
+        .map_err(|error| error.to_string())
+    }
 }
 
 fn notify(app: &AppHandle, message: &'static str) {
@@ -383,13 +429,20 @@ fn open_popup(
     .center()
     .build();
     if let Ok(window) = popup {
-        if window
-            .with_webview(|native| unsafe { rail_browser_prepare_popup(native.inner()) })
-            .is_ok()
+        #[cfg(target_os = "macos")]
+        {
+            if window
+                .with_webview(|native| unsafe { rail_browser_prepare_popup(native.inner()) })
+                .is_ok()
+            {
+                return NewWindowResponse::Create { window };
+            }
+            let _ = window.destroy();
+        }
+        #[cfg(not(target_os = "macos"))]
         {
             return NewWindowResponse::Create { window };
         }
-        let _ = window.destroy();
     }
     notify(
         app,
@@ -423,6 +476,7 @@ fn open_sign_in(view: &Webview, owner: i64) -> Result<(), String> {
         .inner_size(960.0, 700.0)
         .build()
         .map_err(|error| error.to_string())?;
+    #[cfg(target_os = "macos")]
     if let Err(error) =
         window.with_webview(|native| unsafe { rail_browser_prepare_popup(native.inner()) })
     {
@@ -479,6 +533,7 @@ fn open_child(app: &AppHandle, item: &WebApp, bounds: Bounds) -> Result<Webview,
             LogicalSize::new(bounds.width, bounds.height),
         )
         .map_err(|error| error.to_string())?;
+    #[cfg(target_os = "macos")]
     view.with_webview(|native| {
         if let Some(ptr) = panel::browser_panel() {
             unsafe { panel::attach_browser(ptr, native.inner()) };
@@ -522,12 +577,21 @@ pub fn web_present(app: AppHandle, id: i64, bounds: Bounds) -> Result<(), String
     } else {
         open_child(&app, &for_id(&app.state::<ShelfStore>(), id)?, bounds)?
     };
+    #[cfg(target_os = "macos")]
     view.with_webview(move |native| {
         if let Some(ptr) = panel::browser_panel() {
             unsafe { panel::show_browser(ptr, native.inner(), bounds.array()) };
         }
     })
     .map_err(|error| error.to_string())?;
+    #[cfg(not(target_os = "macos"))]
+    {
+        view.set_position(LogicalPosition::new(bounds.x, bounds.y))
+            .map_err(|error| error.to_string())?;
+        view.set_size(LogicalSize::new(bounds.width, bounds.height))
+            .map_err(|error| error.to_string())?;
+        unsafe { panel::show_browser(ptr, 1usize as *mut c_void, bounds.array()) };
+    }
     if !same {
         view.show().map_err(|error| error.to_string())?;
         VIEWS.with(|views| views.borrow_mut().visible = Some(id));
@@ -556,8 +620,21 @@ pub fn web_action(id: i64, action: Action) -> Result<(), String> {
             Action::External => return open_in_system_browser(&view),
             Action::SignIn => return open_sign_in(&view, id),
         };
+        #[cfg(target_os = "macos")]
         view.with_webview(move |native| unsafe { rail_browser_action(native.inner(), action) })
             .map_err(|error| error.to_string())?;
+        #[cfg(target_os = "windows")]
+        view.with_webview(move |native| unsafe {
+            if let Ok(core) = native.controller().CoreWebView2() {
+                let _ = match action {
+                    0 => core.GoBack(),
+                    1 => core.GoForward(),
+                    2 => core.Reload(),
+                    _ => Ok(()),
+                };
+            }
+        })
+        .map_err(|error| error.to_string())?;
     }
     Ok(())
 }
@@ -569,12 +646,15 @@ fn open_in_system_browser(view: &Webview) -> Result<(), String> {
     }
     let app = view.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
         let opened = Command::new("/usr/bin/open")
             .arg(url.as_str())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
             .is_ok_and(|status| status.success());
+        #[cfg(target_os = "windows")]
+        let opened = crate::windows_platform::open_url(url.as_str()).is_ok();
         if !opened {
             notify(&app, "Could not open the page in the system browser");
         }

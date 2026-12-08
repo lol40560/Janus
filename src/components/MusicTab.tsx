@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { platformName } from '../platform';
 import { music, type MusicAction, type MusicDestination, type MusicState, type SpotifyPlayback } from '../rail';
 import { Icon } from './Icon';
 
@@ -100,7 +101,7 @@ function Player({ playback, sampledAt, active, control, busy }: {
 }
 
 const setup = {
-  missing: ['Get Spotify for Mac', 'Install Spotify to control playback from this tab.', 'Download Spotify', 'download'],
+  missing: [`Get Spotify for ${platformName}`, 'Install Spotify to control playback from this tab.', 'Download Spotify', 'download'],
   closed: ['Spotify is closed', 'Open the desktop app to start listening.', 'Open Spotify', 'app'],
   permissionRequired: ['Spotify access', 'Allow Janus to read the current track and control playback.', 'Connect Spotify', 'connect'],
   permissionDenied: ['Allow Spotify control', 'In System Settings → Privacy & Security → Automation, allow Janus to control Spotify.', 'Open Automation Settings', 'automation'],

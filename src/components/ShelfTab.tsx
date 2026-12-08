@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { fileManagerName } from '../platform';
 import { shelf, type ShelfItem, type RecentMedia as MediaItem } from '../rail';
 import { Icon } from './Icon';
 import { RecentMedia } from './RecentMedia';
@@ -137,7 +138,7 @@ export function ShelfTab({
                       aria-label={`Attach ${item.name} to AI`} onClick={() => onAttachNote(item)}><Icon name="ai" /></button>
                   )}
                   {item.path && (
-                    <button className="icon-button" type="button" aria-label="Reveal in Finder" title="Reveal in Finder"
+                    <button className="icon-button" type="button" aria-label={`Reveal in ${fileManagerName}`} title={`Reveal in ${fileManagerName}`}
                       onClick={() => onReveal(item)}>
                       <Icon name="reveal" />
                     </button>

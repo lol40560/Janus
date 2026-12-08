@@ -1,9 +1,13 @@
 use image::{DynamicImage, ImageFormat, ImageReader, Limits};
 use std::{
-    ffi::c_void,
     fs::File,
-    io::{BufReader, Cursor, Read, Write},
+    io::{BufReader, Cursor, Read},
     path::{Path, PathBuf},
+};
+#[cfg(target_os = "macos")]
+use std::{
+    ffi::c_void,
+    io::Write,
     process::{Command, Stdio},
 };
 
@@ -209,35 +213,42 @@ fn decode_file_image(bytes: &[u8], extension: &str) -> Option<DecodedImage> {
         return Some((image, size));
     }
     // ImageIO covers HEIC and previews of images too large for a full decode.
-    extern "C" {
-        fn rail_decode_apple_image(
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn rail_decode_apple_image(
+                bytes: *const u8,
+                length: usize,
+                context: *mut c_void,
+                receive: unsafe extern "C" fn(*mut c_void, *const u8, usize, u32, u32),
+            ) -> bool;
+        }
+        unsafe extern "C" fn receive(
+            context: *mut c_void,
             bytes: *const u8,
             length: usize,
-            context: *mut c_void,
-            receive: unsafe extern "C" fn(*mut c_void, *const u8, usize, u32, u32),
-        ) -> bool;
+            width: u32,
+            height: u32,
+        ) {
+            *context.cast::<Option<DecodedImage>>() =
+                decode_image(std::slice::from_raw_parts(bytes, length))
+                    .map(|image| (image, (width, height)));
+        }
+        let mut result = None;
+        unsafe {
+            rail_decode_apple_image(
+                bytes.as_ptr(),
+                bytes.len(),
+                (&mut result as *mut Option<DecodedImage>).cast(),
+                receive,
+            )
+        };
+        result
     }
-    unsafe extern "C" fn receive(
-        context: *mut c_void,
-        bytes: *const u8,
-        length: usize,
-        width: u32,
-        height: u32,
-    ) {
-        *context.cast::<Option<DecodedImage>>() =
-            decode_image(std::slice::from_raw_parts(bytes, length))
-                .map(|image| (image, (width, height)));
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
     }
-    let mut result = None;
-    unsafe {
-        rail_decode_apple_image(
-            bytes.as_ptr(),
-            bytes.len(),
-            (&mut result as *mut Option<DecodedImage>).cast(),
-            receive,
-        )
-    };
-    result
 }
 
 fn decode_image(bytes: &[u8]) -> Option<DynamicImage> {
@@ -255,10 +266,7 @@ fn decode_image(bytes: &[u8]) -> Option<DynamicImage> {
     reader.decode().ok()
 }
 
-pub fn vision_jpeg(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let image = decode_image(bytes)
-        .or_else(|| decode_file_image(bytes, "").map(|(image, _)| image))
-        .ok_or_else(|| "Could not decode the image".to_owned())?;
+pub fn vision_jpeg_from_image(image: DynamicImage) -> Result<Vec<u8>, String> {
     let image = if image.width().max(image.height()) > 1280 {
         image.resize(1280, 1280, image::imageops::FilterType::Lanczos3)
     } else {
@@ -271,24 +279,55 @@ pub fn vision_jpeg(bytes: &[u8]) -> Result<Vec<u8>, String> {
     Ok(jpeg)
 }
 
+pub fn vision_jpeg(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let image = decode_image(bytes)
+        .or_else(|| decode_file_image(bytes, "").map(|(image, _)| image))
+        .ok_or_else(|| "Could not decode the image".to_owned())?;
+    vision_jpeg_from_image(image)
+}
+
 pub fn clipboard() -> Option<Incoming> {
-    extern "C" {
-        fn rail_clipboard_read(
-            context: *mut c_void,
-            receive: unsafe extern "C" fn(*mut c_void, u32, *const u8, usize),
-        ) -> bool;
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn rail_clipboard_read(
+                context: *mut c_void,
+                receive: unsafe extern "C" fn(*mut c_void, u32, *const u8, usize),
+            ) -> bool;
+        }
+        unsafe extern "C" fn receive(context: *mut c_void, kind: u32, bytes: *const u8, length: usize) {
+            let bytes = std::slice::from_raw_parts(bytes, length).to_vec();
+            *context.cast::<Option<Incoming>>() = if kind == 2 {
+                Some(Incoming::Image(bytes))
+            } else {
+                String::from_utf8(bytes).ok().map(Incoming::Text)
+            };
+        }
+        let mut result = None;
+        unsafe { rail_clipboard_read((&mut result as *mut Option<Incoming>).cast(), receive) };
+        result
     }
-    unsafe extern "C" fn receive(context: *mut c_void, kind: u32, bytes: *const u8, length: usize) {
-        let bytes = std::slice::from_raw_parts(bytes, length).to_vec();
-        *context.cast::<Option<Incoming>>() = if kind == 2 {
-            Some(Incoming::Image(bytes))
-        } else {
-            String::from_utf8(bytes).ok().map(Incoming::Text)
-        };
+    #[cfg(target_os = "windows")]
+    {
+        let mut clipboard = arboard::Clipboard::new().ok()?;
+        if let Ok(image) = clipboard.get_image() {
+            if let (Ok(w), Ok(h)) = (u32::try_from(image.width), u32::try_from(image.height)) {
+                if let Some(rgba) = image::RgbaImage::from_raw(w, h, image.bytes.into_owned()) {
+                    if let Ok(png) = encode_png(&DynamicImage::ImageRgba8(rgba)) {
+                        if png.len() as u64 <= MAX_IMAGE_BYTES {
+                            return Some(Incoming::Image(png));
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(text) = clipboard.get_text() {
+            if !text.is_empty() && text.len() <= 1024 * 1024 {
+                return Some(Incoming::Text(text));
+            }
+        }
+        None
     }
-    let mut result = None;
-    unsafe { rail_clipboard_read((&mut result as *mut Option<Incoming>).cast(), receive) };
-    result
 }
 
 fn encode_png(image: &DynamicImage) -> Result<Vec<u8>, String> {
@@ -301,43 +340,80 @@ fn encode_png(image: &DynamicImage) -> Result<Vec<u8>, String> {
 }
 
 pub fn reveal(path: &Path) -> Result<(), String> {
-    Command::new("/usr/bin/open")
-        .arg("-R")
-        .arg(path)
-        .status()
-        .map_err(|error| error.to_string())?
-        .success()
-        .then_some(())
-        .ok_or_else(|| "Finder could not reveal that location".into())
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("/usr/bin/open")
+            .arg("-R")
+            .arg(path)
+            .status()
+            .map_err(|error| error.to_string())?
+            .success()
+            .then_some(())
+            .ok_or_else(|| "Finder could not reveal that location".into())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        crate::windows_platform::reveal_path(path)
+    }
 }
 
 pub fn copy_text(bytes: &[u8]) -> Result<(), String> {
-    let mut command = Command::new("/usr/bin/pbcopy")
-        .env("LANG", "en_US.UTF-8")
-        .stdin(Stdio::piped())
-        .spawn()
-        .map_err(|error| error.to_string())?;
-    let written = command
-        .stdin
-        .take()
-        .ok_or_else(|| "Clipboard is unavailable".to_owned())?
-        .write_all(bytes);
-    let status = command.wait().map_err(|error| error.to_string())?;
-    written.map_err(|error| error.to_string())?;
-    status
-        .success()
-        .then_some(())
-        .ok_or_else(|| "Clipboard is unavailable".into())
+    #[cfg(target_os = "macos")]
+    {
+        let mut command = Command::new("/usr/bin/pbcopy")
+            .env("LANG", "en_US.UTF-8")
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        let written = command
+            .stdin
+            .take()
+            .ok_or_else(|| "Clipboard is unavailable".to_owned())?
+            .write_all(bytes);
+        let status = command.wait().map_err(|error| error.to_string())?;
+        written.map_err(|error| error.to_string())?;
+        status
+            .success()
+            .then_some(())
+            .ok_or_else(|| "Clipboard is unavailable".into())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let text = String::from_utf8_lossy(bytes).into_owned();
+        let mut clipboard =
+            arboard::Clipboard::new().map_err(|_| "Clipboard is unavailable".to_owned())?;
+        clipboard
+            .set_text(text)
+            .map_err(|_| "Clipboard is unavailable".to_owned())
+    }
 }
 
 pub fn copy_image(png: &[u8]) -> Result<(), String> {
-    extern "C" {
-        fn rail_copy_image(bytes: *const u8, length: usize) -> bool;
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn rail_copy_image(bytes: *const u8, length: usize) -> bool;
+        }
+        // The pasteboard receives its own NSData copy.
+        unsafe { rail_copy_image(png.as_ptr(), png.len()) }
+            .then_some(())
+            .ok_or_else(|| "Clipboard is unavailable".into())
     }
-    // The pasteboard receives its own NSData copy.
-    unsafe { rail_copy_image(png.as_ptr(), png.len()) }
-        .then_some(())
-        .ok_or_else(|| "Clipboard is unavailable".into())
+    #[cfg(target_os = "windows")]
+    {
+        let decoded = decode_image(png).ok_or_else(|| "Could not decode image".to_owned())?;
+        let rgba = decoded.to_rgba8();
+        let (width, height) = (rgba.width() as usize, rgba.height() as usize);
+        let mut clipboard =
+            arboard::Clipboard::new().map_err(|_| "Clipboard is unavailable".to_owned())?;
+        clipboard
+            .set_image(arboard::ImageData {
+                width,
+                height,
+                bytes: std::borrow::Cow::Owned(rgba.into_raw()),
+            })
+            .map_err(|_| "Clipboard is unavailable".to_owned())
+    }
 }
 
 #[cfg(test)]

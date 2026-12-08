@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { formatDisplayPath, isWindows, shortcuts } from '../platform';
 import { Icon } from './Icon';
 import { AiSettingsPanel, AppleSettings, ObsidianSettingsPanel } from './IntegrationSettings';
 import { media, type CalendarList, type OpenMode } from '../rail';
@@ -27,7 +28,7 @@ function WatchedFolders({ report }: { report: (error: unknown) => void }) {
     </div>
     {folders && folders.length > 0 && <ul>
       {folders.map((path) => <li key={path}>
-        <span className="item-detail mono" title={path}>{path.replace(/^\/Users\/[^/]+(?=\/|$)/, '~')}</span>
+        <span className="item-detail mono" title={path}>{formatDisplayPath(path)}</span>
         <button className="icon-button" type="button" aria-label={`Stop watching ${path}`}
           title="Stop watching this folder" disabled={busy} onClick={() => update(() => media.removeFolder(path))}><Icon name="close" /></button>
       </li>)}
@@ -105,7 +106,7 @@ export function SettingsPopover({
           </nav>
           {section === 'Integrations' && (
             <>
-              <AppleSettings calendars={calendars} report={report} />
+              {!isWindows && <AppleSettings calendars={calendars} report={report} />}
               <ObsidianSettingsPanel report={report} />
             </>
           )}
@@ -165,11 +166,11 @@ export function SettingsPopover({
           </label>
           <div className="setting-row setting-row--shortcut">
             <span>Toggle Janus</span>
-            <kbd className="mono" aria-label="Command Shift E">⌘⇧E</kbd>
+            <kbd className="mono" aria-label={shortcuts.toggleAria}>{shortcuts.toggle}</kbd>
           </div>
           <div className="setting-row setting-row--shortcut">
             <span>Quick focus</span>
-            <kbd className="mono" aria-label="Command Shift F">⌘⇧F</kbd>
+            <kbd className="mono" aria-label={shortcuts.focusAria}>{shortcuts.focus}</kbd>
           </div>
           <label className="setting-row">
             <span>Focus end sound</span>

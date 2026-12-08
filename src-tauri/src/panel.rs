@@ -32,17 +32,17 @@ pub(crate) const DEFAULT_HOVER_DELAY_MS: u64 = 120;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct ScreenSample {
-    id: u32,
-    right: f64,
-    bottom: f64,
-    height: f64,
-    display_right: f64,
-    pointer_x: f64,
-    pointer_y: f64,
-    left_down: bool,
-    reduce_motion: bool,
-    active_width: f64,
+pub(crate) struct ScreenSample {
+    pub(crate) id: u32,
+    pub(crate) right: f64,
+    pub(crate) bottom: f64,
+    pub(crate) height: f64,
+    pub(crate) display_right: f64,
+    pub(crate) pointer_x: f64,
+    pub(crate) pointer_y: f64,
+    pub(crate) left_down: bool,
+    pub(crate) reduce_motion: bool,
+    pub(crate) active_width: f64,
 }
 
 impl ScreenSample {
@@ -116,6 +116,7 @@ struct NativeEntry {
     length: usize,
 }
 
+#[cfg(target_os = "macos")]
 extern "C" {
     fn rail_panel_create(
         webview: *mut c_void,
@@ -168,6 +169,118 @@ extern "C" {
     );
     fn rail_panel_set_drop_target(panel: *mut c_void, active: bool);
     fn rail_panel_visible(panel: *mut c_void, visible: bool);
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn rail_panel_create(
+    hwnd: *mut c_void,
+    event: extern "C" fn(u32),
+    _drop: unsafe extern "C" fn(*const NativeEntry, usize) -> bool,
+) -> *mut c_void {
+    crate::windows_panel::create(hwnd, event)
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn rail_panel_destroy(panel: *mut c_void) {
+    crate::windows_panel::destroy(panel);
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn rail_panel_sample(anchor: u32, preferred: u32, sample: *mut ScreenSample) -> bool {
+    if sample.is_null() {
+        return false;
+    }
+    crate::windows_panel::sample(anchor, preferred, &mut *sample)
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn rail_panel_frame(
+    panel: *mut c_void,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    shell_width: f64,
+) {
+    crate::windows_panel::set_frame(panel, x, y, width, height, shell_width);
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn rail_panel_animate_width(panel: *mut c_void, active: bool) {
+    crate::windows_panel::animate_width(panel, active);
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn rail_panel_attach_browser(_panel: *mut c_void, _browser: *mut c_void) {}
+
+#[cfg(target_os = "windows")]
+unsafe fn rail_panel_browser_bounds(
+    _panel: *mut c_void,
+    _browser: *mut c_void,
+    _x: f64,
+    _y: f64,
+    _width: f64,
+    _height: f64,
+) {
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn rail_panel_active_browser(panel: *mut c_void, browser: *mut c_void) {
+    crate::windows_panel::set_browser_active(panel, !browser.is_null());
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn rail_panel_arm_media_drag(
+    _panel: *mut c_void,
+    _path: *const std::ffi::c_char,
+    _poster: *const std::ffi::c_char,
+    _x: f64,
+    _y: f64,
+) {
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn rail_panel_set_text_editing(panel: *mut c_void, editing: bool) {
+    crate::windows_panel::set_text_editing(panel, editing);
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn rail_panel_is_key(panel: *mut c_void) -> bool {
+    crate::windows_panel::is_key(panel)
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn rail_panel_ignore_mouse(panel: *mut c_void, ignore: bool) {
+    crate::windows_panel::ignore_mouse(panel, ignore);
+}
+
+#[cfg(target_os = "windows")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn rail_panel_set_pull_tab_hit_zone(
+    panel: *mut c_void,
+    active: bool,
+    strip_x: f64,
+    strip_y: f64,
+    strip_w: f64,
+    strip_h: f64,
+    tab_x: f64,
+    tab_y: f64,
+    tab_w: f64,
+    tab_h: f64,
+) {
+    crate::windows_panel::set_pull_tab_hit_zone(
+        panel, active, strip_x, strip_y, strip_w, strip_h, tab_x, tab_y, tab_w, tab_h,
+    );
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn rail_panel_set_drop_target(panel: *mut c_void, active: bool) {
+    crate::windows_panel::set_drop_target(panel, active);
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn rail_panel_visible(panel: *mut c_void, visible: bool) {
+    crate::windows_panel::set_visible(panel, visible);
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -443,9 +556,19 @@ pub fn install(app: AppHandle, webview: *mut c_void) -> Result<(), String> {
     let store = app.state::<ShelfStore>();
     let hover_delay_ms = store.hover_delay()?;
     let open_mode = store.open_mode()?;
-    // AppKit and the state machine share the main run loop.
+    // AppKit / Win32 and the state machine share the main run loop.
     let native = NonNull::new(unsafe { rail_panel_create(webview, native_event, native_drop) })
-        .ok_or_else(|| "AppKit refused to create the panel".to_owned())?;
+        .ok_or_else(|| "Could not create native rail panel".to_owned())?;
+    let shortcuts = app.global_shortcut();
+    for (name, key) in [
+        ("toggle", toggle_key()),
+        ("capture", capture_key()),
+        ("focus", focus_key()),
+    ] {
+        if let Err(error) = shortcuts.register(key) {
+            eprintln!("Janus could not register {name} shortcut: {error}");
+        }
+    }
     RAIL.with(|rail| {
         *rail.borrow_mut() = Some(Rail {
             native,
@@ -526,8 +649,30 @@ pub fn uninstall() {
     }
 }
 
+fn primary_modifiers() -> Modifiers {
+    #[cfg(target_os = "macos")]
+    {
+        Modifiers::SUPER | Modifiers::SHIFT
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Modifiers::CONTROL | Modifiers::ALT
+    }
+}
+
+fn paste_modifiers() -> Modifiers {
+    #[cfg(target_os = "macos")]
+    {
+        Modifiers::SUPER
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Modifiers::CONTROL
+    }
+}
+
 fn toggle_key() -> Shortcut {
-    Shortcut::new(Some(Modifiers::SUPER | Modifiers::SHIFT), Code::KeyE)
+    Shortcut::new(Some(primary_modifiers()), Code::KeyE)
 }
 
 fn escape_key() -> Shortcut {
@@ -535,21 +680,19 @@ fn escape_key() -> Shortcut {
 }
 
 fn capture_key() -> Shortcut {
-    Shortcut::new(Some(Modifiers::SUPER | Modifiers::SHIFT), Code::KeyS)
+    Shortcut::new(Some(primary_modifiers()), Code::KeyS)
 }
 
 fn focus_key() -> Shortcut {
-    Shortcut::new(Some(Modifiers::SUPER | Modifiers::SHIFT), Code::KeyF)
+    Shortcut::new(Some(primary_modifiers()), Code::KeyF)
 }
 
 fn paste_key() -> Shortcut {
-    Shortcut::new(Some(Modifiers::SUPER), Code::KeyV)
+    Shortcut::new(Some(paste_modifiers()), Code::KeyV)
 }
 
 pub fn shortcuts() -> tauri::plugin::TauriPlugin<Wry> {
     tauri_plugin_global_shortcut::Builder::new()
-        .with_shortcuts([toggle_key(), capture_key(), focus_key()])
-        .expect("valid shortcuts")
         .with_handler(|app, shortcut, event| {
             if event.state() != ShortcutState::Pressed {
                 return;
@@ -1074,8 +1217,17 @@ unsafe extern "C" fn native_drop(entries: *const NativeEntry, count: usize) -> b
             let bytes = std::slice::from_raw_parts(entry.bytes, entry.length);
             match entry.kind {
                 0 => {
-                    use std::os::unix::ffi::OsStrExt;
-                    Some(Incoming::Path(std::ffi::OsStr::from_bytes(bytes).into()))
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::ffi::OsStrExt;
+                        Some(Incoming::Path(std::ffi::OsStr::from_bytes(bytes).into()))
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        Some(Incoming::Path(
+                            String::from_utf8_lossy(bytes).into_owned().into(),
+                        ))
+                    }
                 }
                 1 => String::from_utf8(bytes.to_vec()).ok().map(Incoming::Text),
                 2 => Some(Incoming::Image(bytes.to_vec())),

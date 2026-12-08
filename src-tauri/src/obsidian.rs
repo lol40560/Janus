@@ -5,8 +5,9 @@ use crate::{
 };
 use chrono::{Local, NaiveDate, NaiveTime, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "macos")]
+use std::ffi::c_void;
 use std::{
-    ffi::c_void,
     fs,
     io::Write,
     path::{Component, Path, PathBuf},
@@ -14,6 +15,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Emitter, Manager};
+#[cfg(target_os = "macos")]
 use tokio::sync::oneshot;
 
 const PREFS: &str = "obsidian";
@@ -1169,7 +1171,9 @@ pub fn obsidian_save_settings(
     Ok(settings)
 }
 
+#[cfg(target_os = "macos")]
 type VaultReply = oneshot::Sender<Option<PathBuf>>;
+#[cfg(target_os = "macos")]
 extern "C" {
     fn rail_choose_obsidian_vault(
         context: *mut c_void,
@@ -1179,28 +1183,45 @@ extern "C" {
 
 #[tauri::command]
 pub async fn obsidian_choose_vault(app: AppHandle) -> Result<ObsidianSettings, String> {
-    unsafe extern "C" fn complete(context: *mut c_void, bytes: *const u8, size: usize) {
-        let reply = unsafe { Box::from_raw(context.cast::<VaultReply>()) };
-        let paths: Vec<PathBuf> = if size == 0 {
-            Vec::new()
-        } else {
-            serde_json::from_slice(unsafe { std::slice::from_raw_parts(bytes, size) })
-                .unwrap_or_default()
-        };
-        let _ = reply.send(paths.into_iter().next());
-    }
-    let (tx, rx) = oneshot::channel::<Option<PathBuf>>();
-    app.run_on_main_thread(move || unsafe {
-        let context = Box::into_raw(Box::new(tx)).cast::<c_void>();
-        rail_choose_obsidian_vault(context, complete);
+    #[cfg(target_os = "macos")]
+    let chosen = {
+        unsafe extern "C" fn complete(context: *mut c_void, bytes: *const u8, size: usize) {
+            let reply = unsafe { Box::from_raw(context.cast::<VaultReply>()) };
+            let paths: Vec<PathBuf> = if size == 0 {
+                Vec::new()
+            } else {
+                serde_json::from_slice(unsafe { std::slice::from_raw_parts(bytes, size) })
+                    .unwrap_or_default()
+            };
+            let _ = reply.send(paths.into_iter().next());
+        }
+        let (tx, rx) = oneshot::channel::<Option<PathBuf>>();
+        app.run_on_main_thread(move || unsafe {
+            let context = Box::into_raw(Box::new(tx)).cast::<c_void>();
+            rail_choose_obsidian_vault(context, complete);
+        })
+        .map_err(|e| e.to_string())?;
+        rx.await
+            .map_err(|_| "Obsidian vault picker closed unexpectedly".to_owned())?
+    };
+    #[cfg(target_os = "windows")]
+    let chosen = tauri::async_runtime::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .set_title("Select Obsidian Vault")
+            .pick_folder()
     })
+    .await
     .map_err(|e| e.to_string())?;
-    let chosen = rx
-        .await
-        .map_err(|_| "Obsidian vault picker closed unexpectedly".to_owned())?;
     let mut current = load_settings(&app)?;
     if let Some(path) = chosen {
-        current.vault_path = path.to_string_lossy().into_owned();
+        #[cfg(target_os = "windows")]
+        {
+            current.vault_path = crate::windows_platform::strip_unc_prefix(&path);
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            current.vault_path = path.to_string_lossy().into_owned();
+        }
         return obsidian_save_settings(app, current);
     }
     Ok(current)

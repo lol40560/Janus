@@ -8,16 +8,30 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::{
     env, fs,
     io::{Read, Write},
     net::TcpListener,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::Mutex,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+fn hide_console_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
 use tauri::{AppHandle, Emitter, Manager};
 
 const PREFS: &str = "remote-ai";
@@ -148,6 +162,7 @@ impl ColabManager {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
+            hide_console_window(&mut cmd);
             if let Ok(mut proc_stop) = cmd.spawn() {
                 let deadline = Instant::now() + Duration::from_secs(8);
                 while Instant::now() < deadline {
@@ -207,21 +222,52 @@ fn candidate_bin_dirs() -> Vec<PathBuf> {
     if let Some(path) = env::var_os("PATH") {
         dirs.extend(env::split_paths(&path));
     }
-    if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
-        dirs.push(home.join(".local/bin"));
-        dirs.push(home.join(".pyenv/shims"));
-        dirs.push(home.join(".cargo/bin"));
-        let framework_py = home.join("Library/Python");
-        if let Ok(entries) = fs::read_dir(framework_py) {
-            for entry in entries.flatten() {
-                dirs.push(entry.path().join("bin"));
+    #[cfg(unix)]
+    {
+        if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
+            dirs.push(home.join(".local/bin"));
+            dirs.push(home.join(".pyenv/shims"));
+            dirs.push(home.join(".cargo/bin"));
+            let framework_py = home.join("Library/Python");
+            if let Ok(entries) = fs::read_dir(framework_py) {
+                for entry in entries.flatten() {
+                    dirs.push(entry.path().join("bin"));
+                }
             }
         }
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
+        dirs.push(PathBuf::from("/usr/bin"));
+        dirs.push(PathBuf::from("/bin"));
     }
-    dirs.push(PathBuf::from("/opt/homebrew/bin"));
-    dirs.push(PathBuf::from("/usr/local/bin"));
-    dirs.push(PathBuf::from("/usr/bin"));
-    dirs.push(PathBuf::from("/bin"));
+    #[cfg(windows)]
+    {
+        if let Some(profile) = env::var_os("USERPROFILE").map(PathBuf::from) {
+            dirs.push(profile.join(".local").join("bin"));
+            dirs.push(profile.join(".cargo").join("bin"));
+        }
+        if let Some(local_app) = env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            dirs.push(local_app.join("Microsoft").join("WindowsApps"));
+            let py_root = local_app.join("Programs").join("Python");
+            if let Ok(entries) = fs::read_dir(py_root) {
+                for entry in entries.flatten() {
+                    dirs.push(entry.path());
+                    dirs.push(entry.path().join("Scripts"));
+                }
+            }
+        }
+        if let Some(app_data) = env::var_os("APPDATA").map(PathBuf::from) {
+            let py_root = app_data.join("Python");
+            if let Ok(entries) = fs::read_dir(py_root) {
+                for entry in entries.flatten() {
+                    dirs.push(entry.path().join("Scripts"));
+                }
+            }
+        }
+        if let Some(sys_root) = env::var_os("SystemRoot").map(PathBuf::from) {
+            dirs.push(sys_root.join("System32").join("OpenSSH"));
+        }
+    }
     dirs
 }
 
@@ -238,10 +284,21 @@ fn augmented_path() -> String {
 }
 
 fn find_binary(name: &str) -> Option<PathBuf> {
+    #[cfg(unix)]
+    let names = [name.to_owned()];
+    #[cfg(windows)]
+    let names = [
+        format!("{name}.exe"),
+        format!("{name}.cmd"),
+        format!("{name}.bat"),
+        name.to_owned(),
+    ];
     for dir in candidate_bin_dirs() {
-        let candidate = dir.join(name);
-        if is_executable_file(&candidate) {
-            return Some(candidate);
+        for candidate_name in &names {
+            let candidate = dir.join(candidate_name);
+            if is_executable_file(&candidate) {
+                return Some(candidate);
+            }
         }
     }
     None
@@ -251,7 +308,14 @@ fn is_executable_file(path: &Path) -> bool {
     let Ok(meta) = fs::metadata(path) else {
         return false;
     };
-    meta.is_file() && (meta.permissions().mode() & 0o111 != 0)
+    #[cfg(unix)]
+    {
+        meta.is_file() && (meta.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        meta.is_file()
+    }
 }
 
 fn refresh_tooling(state: &mut ColabRuntimeState) {
@@ -261,6 +325,7 @@ fn refresh_tooling(state: &mut ColabRuntimeState) {
     state.uv_available = find_binary("uv").is_some();
 }
 
+#[cfg_attr(not(any(unix, test)), allow(dead_code))]
 pub(crate) fn shell_quote(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('\'');
@@ -272,6 +337,21 @@ pub(crate) fn shell_quote(value: &str) -> String {
         }
     }
     out.push('\'');
+    out
+}
+
+#[cfg(windows)]
+fn windows_quote(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        if ch == '"' {
+            out.push_str("\\\"");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('"');
     out
 }
 
@@ -358,15 +438,23 @@ print("EDGE_RAIL_READY=1", flush=True)
 
 fn ensure_ssh_key(key_dir: &Path) -> Result<(PathBuf, PathBuf), String> {
     fs::create_dir_all(key_dir).map_err(|e| format!("Failed to prepare Colab key dir: {e}"))?;
+    #[cfg(unix)]
     let _ = fs::set_permissions(key_dir, fs::Permissions::from_mode(0o700));
     let priv_key = key_dir.join("id_ed25519");
     let pub_key = key_dir.join("id_ed25519.pub");
     if !priv_key.exists() || !pub_key.exists() {
         let _ = fs::remove_file(&priv_key);
         let _ = fs::remove_file(&pub_key);
-        let output = Command::new("/usr/bin/ssh-keygen")
-            .args(["-t", "ed25519", "-N", "", "-C", "edge-rail-colab", "-f"])
-            .arg(&priv_key)
+        #[cfg(unix)]
+        let keygen_bin = PathBuf::from("/usr/bin/ssh-keygen");
+        #[cfg(windows)]
+        let keygen_bin = find_binary("ssh-keygen")
+            .ok_or_else(|| "OpenSSH ssh-keygen was not found on PATH".to_owned())?;
+        let mut cmd = Command::new(keygen_bin);
+        cmd.args(["-t", "ed25519", "-N", "", "-C", "edge-rail-colab", "-f"])
+            .arg(&priv_key);
+        hide_console_window(&mut cmd);
+        let output = cmd
             .output()
             .map_err(|e| format!("Failed to run ssh-keygen: {e}"))?;
         if !output.status.success() {
@@ -374,6 +462,7 @@ fn ensure_ssh_key(key_dir: &Path) -> Result<(PathBuf, PathBuf), String> {
             return Err(format!("ssh-keygen failed: {}", err.trim()));
         }
     }
+    #[cfg(unix)]
     let _ = fs::set_permissions(&priv_key, fs::Permissions::from_mode(0o600));
     Ok((priv_key, pub_key))
 }
@@ -397,6 +486,7 @@ fn run_colab_capture(
         .env("PATH", augmented_path())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    hide_console_window(&mut cmd);
     if stdin_data.is_some() {
         cmd.stdin(Stdio::piped());
     } else {
@@ -493,10 +583,11 @@ pub async fn colab_install_cli(app: AppHandle) -> Result<ColabRuntimeState, Stri
     let uv = find_binary("uv")
         .ok_or_else(|| "uv was not found. Run: pip install google-colab-cli".to_owned())?;
     let output = tauri::async_runtime::spawn_blocking(move || {
-        Command::new(&uv)
-            .args(["tool", "install", "google-colab-cli"])
-            .env("PATH", augmented_path())
-            .output()
+        let mut cmd = Command::new(&uv);
+        cmd.args(["tool", "install", "google-colab-cli"])
+            .env("PATH", augmented_path());
+        hide_console_window(&mut cmd);
+        cmd.output()
     })
     .await
     .map_err(|e| e.to_string())?
@@ -677,15 +768,31 @@ pub async fn colab_start(
         // 3. Open OpenSSH local port forward via `colab ssh --proxy-mode`.
         let (priv_key, pub_key) = ensure_ssh_key(&key_dir)?;
         let port = pick_loopback_port()?;
-        let proxy_command = format!(
-            "{} ssh --proxy-mode -s {} -i {}",
-            shell_quote(&colab_bin.to_string_lossy()),
-            shell_quote(&session_name),
-            shell_quote(&pub_key.to_string_lossy())
+        #[cfg(unix)]
+        let (proxy_command, ssh_bin, null_hosts) = (
+            format!(
+                "{} ssh --proxy-mode -s {} -i {}",
+                shell_quote(&colab_bin.to_string_lossy()),
+                shell_quote(&session_name),
+                shell_quote(&pub_key.to_string_lossy())
+            ),
+            PathBuf::from("/usr/bin/ssh"),
+            "UserKnownHostsFile=/dev/null",
+        );
+        #[cfg(windows)]
+        let (proxy_command, ssh_bin, null_hosts) = (
+            format!(
+                "{} ssh --proxy-mode -s {} -i {}",
+                windows_quote(&colab_bin.to_string_lossy()),
+                windows_quote(&session_name),
+                windows_quote(&pub_key.to_string_lossy())
+            ),
+            find_binary("ssh").ok_or_else(|| "OpenSSH ssh.exe was not found on PATH".to_owned())?,
+            "UserKnownHostsFile=NUL",
         );
         let forward_spec = format!("127.0.0.1:{port}:127.0.0.1:11434");
 
-        let mut ssh_cmd = Command::new("/usr/bin/ssh");
+        let mut ssh_cmd = Command::new(ssh_bin);
         ssh_cmd
             .arg("-i")
             .arg(&priv_key)
@@ -699,7 +806,7 @@ pub async fn colab_start(
                 "-o",
                 "StrictHostKeyChecking=no",
                 "-o",
-                "UserKnownHostsFile=/dev/null",
+                null_hosts,
                 "-o",
                 "ExitOnForwardFailure=yes",
                 "-o",
@@ -715,6 +822,7 @@ pub async fn colab_start(
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
+        hide_console_window(&mut ssh_cmd);
 
         let ssh_child = ssh_cmd
             .spawn()

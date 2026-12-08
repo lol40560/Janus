@@ -1,9 +1,11 @@
-use crate::{fs_ops, llm::RemoteAi, panel};
+use crate::{llm::RemoteAi, panel};
+#[cfg(target_os = "macos")]
+use crate::fs_ops;
+#[cfg(target_os = "macos")]
 use base64::{engine::general_purpose::STANDARD, Engine};
-use std::{
-    process::Command,
-    sync::atomic::{AtomicBool, Ordering},
-};
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(target_os = "macos")]
+use std::process::Command;
 use tauri::{AppHandle, Emitter, Manager};
 
 struct CaptureGuard<'a>(&'a AtomicBool);
@@ -33,17 +35,24 @@ async fn capture(app: &AppHandle) -> Result<(), String> {
     let _guard = CaptureGuard(&ai.capturing);
     hide(app, true, false).await?;
     let acquired = tauri::async_runtime::spawn_blocking(|| -> Result<Option<String>, String> {
-        let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
-        let image = directory.path().join("region.png");
-        let status = Command::new("/usr/sbin/screencapture").args(["-i", "-x"]).arg(&image)
-            .status().map_err(|error| error.to_string())?;
-        if !image.is_file() {
-            return if status.success() { Ok(None) } else {
-                Err("Screen capture was unavailable. Check Screen Recording permissions in System Settings.".into())
-            };
+        #[cfg(target_os = "macos")]
+        {
+            let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+            let image = directory.path().join("region.png");
+            let status = Command::new("/usr/sbin/screencapture").args(["-i", "-x"]).arg(&image)
+                .status().map_err(|error| error.to_string())?;
+            if !image.is_file() {
+                return if status.success() { Ok(None) } else {
+                    Err("Screen capture was unavailable. Check Screen Recording permissions in System Settings.".into())
+                };
+            }
+            let bytes = std::fs::read(image).map_err(|error| error.to_string())?;
+            Ok(Some(STANDARD.encode(fs_ops::vision_jpeg(&bytes)?)))
         }
-        let bytes = std::fs::read(image).map_err(|error| error.to_string())?;
-        Ok(Some(STANDARD.encode(fs_ops::vision_jpeg(&bytes)?)))
+        #[cfg(target_os = "windows")]
+        {
+            crate::windows_platform::capture_screen_region()
+        }
     }).await.map_err(|error| error.to_string()).and_then(|result| result);
     hide(app, false, acquired.as_ref().is_ok_and(Option::is_some)).await?;
     if let Some(jpeg) = acquired? {

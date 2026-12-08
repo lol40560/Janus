@@ -3,8 +3,9 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::{redirect::Policy, Client, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+#[cfg(target_os = "macos")]
+use std::ffi::{c_char, c_void};
 use std::{
-    ffi::{c_char, c_void},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Mutex,
@@ -115,11 +116,21 @@ pub(crate) fn sanitize_session_name(raw: &str) -> String {
 }
 
 impl ProfileId {
+    #[cfg(target_os = "macos")]
     fn account(self) -> &'static [u8] {
         match self {
             Self::Cloud => b"cloud\0",
             Self::Colab => b"colab\0",
             Self::Local => b"local\0",
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn account_str(self) -> &'static str {
+        match self {
+            Self::Cloud => "cloud",
+            Self::Colab => "colab",
+            Self::Local => "local",
         }
     }
 }
@@ -252,6 +263,7 @@ impl RemoteAi {
     }
 }
 
+#[cfg(target_os = "macos")]
 extern "C" {
     fn rail_key_read(
         account: *const c_char,
@@ -263,47 +275,71 @@ extern "C" {
     fn rail_power_unsubscribe();
 }
 
+#[cfg(target_os = "windows")]
+unsafe fn rail_power_subscribe(callback: extern "C" fn(u32)) {
+    crate::windows_platform::power_subscribe(callback);
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn rail_power_unsubscribe() {
+    crate::windows_platform::power_unsubscribe();
+}
+
 fn read_key(profile: ProfileId) -> Result<Option<String>, String> {
-    unsafe extern "C" fn receive(context: *mut c_void, bytes: *const u8, length: usize) {
-        if length > 0 {
-            *context.cast::<Vec<u8>>() = std::slice::from_raw_parts(bytes, length).to_vec();
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" fn receive(context: *mut c_void, bytes: *const u8, length: usize) {
+            if length > 0 {
+                *context.cast::<Vec<u8>>() = std::slice::from_raw_parts(bytes, length).to_vec();
+            }
         }
+        let mut bytes: Vec<u8> = Vec::new();
+        let status = unsafe {
+            rail_key_read(
+                profile.account().as_ptr().cast(),
+                (&mut bytes as *mut Vec<u8>).cast(),
+                receive,
+            )
+        };
+        if status != 0 {
+            return Err(format!(
+                "Could not read the API key from Keychain ({status})"
+            ));
+        }
+        if bytes.is_empty() {
+            return Ok(None);
+        }
+        String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|_| "The saved API key is invalid".into())
     }
-    let mut bytes: Vec<u8> = Vec::new();
-    let status = unsafe {
-        rail_key_read(
-            profile.account().as_ptr().cast(),
-            (&mut bytes as *mut Vec<u8>).cast(),
-            receive,
-        )
-    };
-    if status != 0 {
-        return Err(format!(
-            "Could not read the API key from Keychain ({status})"
-        ));
+    #[cfg(target_os = "windows")]
+    {
+        crate::windows_platform::key_read(profile.account_str())
     }
-    if bytes.is_empty() {
-        return Ok(None);
-    }
-    String::from_utf8(bytes)
-        .map(Some)
-        .map_err(|_| "The saved API key is invalid".into())
 }
 
 fn write_key(profile: ProfileId, bytes: &[u8]) -> Result<(), String> {
-    let status = unsafe {
-        rail_key_write(
-            profile.account().as_ptr().cast(),
-            bytes.as_ptr(),
-            bytes.len(),
-        )
-    };
-    if status != 0 {
-        return Err(format!(
-            "Could not update the API key in Keychain ({status})"
-        ));
+    #[cfg(target_os = "macos")]
+    {
+        let status = unsafe {
+            rail_key_write(
+                profile.account().as_ptr().cast(),
+                bytes.as_ptr(),
+                bytes.len(),
+            )
+        };
+        if status != 0 {
+            return Err(format!(
+                "Could not update the API key in Keychain ({status})"
+            ));
+        }
+        Ok(())
     }
-    Ok(())
+    #[cfg(target_os = "windows")]
+    {
+        crate::windows_platform::key_write(profile.account_str(), bytes)
+    }
 }
 
 fn endpoint(base: &str, route: &str) -> Result<Url, String> {

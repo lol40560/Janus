@@ -1,5 +1,6 @@
 import { listen } from '@tauri-apps/api/event';
 import { useEffect, useRef, useState } from 'react';
+import { fileManagerName, trashName } from '../platform';
 import { media, type MediaThumbnail, type RecentMedia as MediaItem, type RecentMediaList } from '../rail';
 import { Icon } from './Icon';
 
@@ -83,15 +84,15 @@ function MediaRow({ item, now, onAttach, report, notify, onTrashed }: Actions & 
     <div className="shelf-actions">
       {!video && <button className="icon-button" type="button" title="Attach image to AI"
         aria-label={`Attach ${item.name} to AI`} disabled={trashing} onClick={() => onAttach(item)}><Icon name="ai" /></button>}
-      <button className="icon-button" type="button" title="Reveal in Finder"
-        aria-label={`Reveal ${item.name} in Finder`} disabled={trashing}
+      <button className="icon-button" type="button" title={`Reveal in ${fileManagerName}`}
+        aria-label={`Reveal ${item.name} in ${fileManagerName}`} disabled={trashing}
         onClick={() => { void media.reveal({ id, version }).catch(report); }}><Icon name="reveal" /></button>
-      <button className="icon-button" type="button" title="Move to Trash"
-        aria-label={`Move ${item.name} to Trash`} disabled={trashing} onClick={() => {
+      <button className="icon-button" type="button" title={`Move to ${trashName}`}
+        aria-label={`Move ${item.name} to ${trashName}`} disabled={trashing} onClick={() => {
           setTrashing(true);
           void media.trash({ id, version }).then(() => {
             onTrashed();
-            notify('Moved to Trash');
+            notify(`Moved to ${trashName}`);
           }, (error: unknown) => { setTrashing(false); report(error); });
         }}><Icon name="trash" /></button>
     </div>

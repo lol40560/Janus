@@ -1,5 +1,6 @@
 import { listen } from '@tauri-apps/api/event';
 import { useCallback, useEffect, useState } from 'react';
+import { formatDisplayPath, keyStoreName } from '../platform';
 import {
   calendar, isLocalhostUrl, obsidian, remoteAi, type AiSettings, type CalendarList, type CalendarSettings,
   type ColabConfig, type ColabGpu, type ColabRuntimeState, type LocalBackend,
@@ -341,7 +342,7 @@ export function AiSettingsPanel({ report }: { report: (error: unknown) => void }
             <label className="integration-field">API key
               <input type="password" value={key} autoComplete="off"
                 placeholder={profile.hasKey && !removeKey
-                  ? 'Saved in Keychain'
+                  ? `Saved in ${keyStoreName}`
                   : isLocal
                     ? 'Optional (if server requires auth)'
                     : 'Optional'}
@@ -484,7 +485,7 @@ export function ObsidianSettingsPanel({ report }: { report: (error: unknown) => 
   };
 
   const shortVault = settings.vaultPath
-    ? settings.vaultPath.replace(/^\/Users\/[^/]+(?=\/|$)/, '~')
+    ? formatDisplayPath(settings.vaultPath)
     : 'Not linked';
 
   return (

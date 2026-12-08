@@ -5,11 +5,14 @@ use crate::{
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use std::{
-    ffi::{c_char, c_void, CString},
     fs,
     io::Write,
-    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
+};
+#[cfg(target_os = "macos")]
+use std::{
+    ffi::{c_char, c_void, CString},
+    os::unix::ffi::OsStrExt,
 };
 use tauri::{AppHandle, Manager, State};
 
@@ -29,6 +32,7 @@ pub struct Thumbnail {
     metadata: Metadata,
 }
 
+#[cfg(target_os = "macos")]
 extern "C" {
     fn rail_render_media(
         path: *const c_char,
@@ -42,10 +46,12 @@ extern "C" {
     fn rail_trash_media(path: *const c_char) -> bool;
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn native_path(path: &Path) -> Result<CString, String> {
     CString::new(path.as_os_str().as_bytes()).map_err(|_| "Invalid media path".into())
 }
 
+#[cfg(target_os = "macos")]
 fn render(file: &MediaItem, limit: u32, png: bool) -> Result<(Metadata, Vec<u8>), String> {
     unsafe extern "C" fn receive(context: *mut c_void, bytes: *const u8, size: usize) {
         let output = unsafe { &mut *context.cast::<Vec<u8>>() };
@@ -71,6 +77,67 @@ fn render(file: &MediaItem, limit: u32, png: bool) -> Result<(Metadata, Vec<u8>)
         return Err("The media file could not be decoded".into());
     }
     Ok((metadata, bytes))
+}
+
+#[cfg(target_os = "windows")]
+fn render(file: &MediaItem, limit: u32, png: bool) -> Result<(Metadata, Vec<u8>), String> {
+    file.check()?;
+    if file.kind == Kind::Video {
+        let (width, height, duration_ms, bytes) =
+            crate::windows_platform::render_video_thumbnail(&file.path, limit, png)?;
+        file.check()?;
+        return Ok((
+            Metadata {
+                width,
+                height,
+                duration_ms,
+            },
+            bytes,
+        ));
+    }
+    let meta = fs::metadata(&file.path).map_err(|_| "The media file is unavailable".to_owned())?;
+    if meta.len() > 64 * 1024 * 1024 {
+        return Err("The media file is too large to decode".into());
+    }
+    let raw = fs::read(&file.path).map_err(|_| "The media file could not be read".to_owned())?;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(&raw))
+        .with_guessed_format()
+        .map_err(|_| "The media file could not be decoded".to_owned())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let decoded = reader
+        .decode()
+        .map_err(|_| "The media file could not be decoded".to_owned())?;
+    let orig_w = decoded.width();
+    let orig_h = decoded.height();
+    let scaled = if limit > 0 && orig_w.max(orig_h) > limit {
+        decoded.resize(limit, limit, image::imageops::FilterType::Triangle)
+    } else {
+        decoded
+    };
+    let mut bytes = Vec::new();
+    if png {
+        let mut cursor = std::io::Cursor::new(&mut bytes);
+        image::DynamicImage::ImageRgba8(scaled.to_rgba8())
+            .write_to(&mut cursor, image::ImageFormat::Png)
+            .map_err(|err| err.to_string())?;
+    } else {
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 78)
+            .encode_image(&image::DynamicImage::ImageRgb8(scaled.to_rgb8()))
+            .map_err(|err| err.to_string())?;
+    }
+    file.check()?;
+    Ok((
+        Metadata {
+            width: orig_w,
+            height: orig_h,
+            duration_ms: 0,
+        },
+        bytes,
+    ))
 }
 
 fn cache_path(cache: &Path, file: &MediaItem) -> PathBuf {
@@ -175,7 +242,17 @@ pub async fn media_copy(app: AppHandle, item: MediaRef) -> Result<(), String> {
             let (_, png) = render(&file, 0, true)?;
             fs_ops::copy_image(&png)
         }
-        Kind::Video => fs_ops::copy_text(file.path.as_os_str().as_bytes()),
+        Kind::Video => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::ffi::OsStrExt;
+                fs_ops::copy_text(file.path.as_os_str().as_bytes())
+            }
+            #[cfg(not(unix))]
+            {
+                fs_ops::copy_text(file.path.to_string_lossy().as_bytes())
+            }
+        }
     })
     .await
     .map_err(|error| error.to_string())?
@@ -195,10 +272,18 @@ pub async fn media_trash(app: AppHandle, item: MediaRef) -> Result<(), String> {
     let file = library.resolve(&item)?;
     tauri::async_runtime::spawn_blocking(move || {
         file.check()?;
-        let path = native_path(&file.path)?;
-        unsafe { rail_trash_media(path.as_ptr()) }
-            .then_some(())
-            .ok_or_else(|| "Finder could not move this file to the Trash".to_owned())
+        #[cfg(target_os = "macos")]
+        {
+            let path = native_path(&file.path)?;
+            unsafe { rail_trash_media(path.as_ptr()) }
+                .then_some(())
+                .ok_or_else(|| "Finder could not move this file to the Trash".to_owned())
+        }
+        #[cfg(target_os = "windows")]
+        {
+            trash::delete(&file.path)
+                .map_err(|err| format!("Could not move this file to the Recycle Bin: {err}"))
+        }
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -207,15 +292,19 @@ pub async fn media_trash(app: AppHandle, item: MediaRef) -> Result<(), String> {
 }
 
 #[tauri::command]
+#[allow(unused_variables)]
 pub fn media_arm_drag(
     library: State<'_, MediaLibrary>,
     item: MediaRef,
     x: f64,
     y: f64,
 ) -> Result<(), String> {
-    let file = library.resolve(&item)?;
-    let path = native_path(&file.path)?;
-    let thumb = native_path(&poster_path(&library.cache, &file))?;
-    crate::panel::arm_media_drag(&path, &thumb, x, y);
+    #[cfg(target_os = "macos")]
+    {
+        let file = library.resolve(&item)?;
+        let path = native_path(&file.path)?;
+        let thumb = native_path(&poster_path(&library.cache, &file))?;
+        crate::panel::arm_media_drag(&path, &thumb, x, y);
+    }
     Ok(())
 }

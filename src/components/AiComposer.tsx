@@ -1,5 +1,6 @@
 import { listen } from '@tauri-apps/api/event';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { shortcuts } from '../platform';
 import {
   isLocalhostUrl, obsidian, remoteAi, type AiSettings, type ColabRuntimeState, type ImageAttachment,
   type LocalModelState, type ObsidianNoteMeta, type ProfileId, type TodayContextSnapshot,
@@ -388,7 +389,7 @@ export function AiComposer({
                 event.preventDefault(); event.currentTarget.form?.requestSubmit();
               }
             }} />
-          <button className="icon-button" type="button" title="Capture screen (⌘⇧S)" aria-label="Capture screen for AI"
+          <button className="icon-button" type="button" title={`Capture screen (${shortcuts.capture})`} aria-label="Capture screen for AI"
             disabled={pending} onClick={() => { void remoteAi.capture().catch(report); }}><Icon name="capture" /></button>
           <button className="icon-button" type="submit" title="Send to remote AI" aria-label="Send to remote AI"
             disabled={pending || !prompt.trim()}><Icon name="send" /></button>

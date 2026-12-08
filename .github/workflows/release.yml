@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 jobs:
-  release-macos:
+  build-macos:
     runs-on: macos-latest
 
     steps:
@@ -32,6 +32,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin
+          components: clippy
 
       - name: Cache Rust dependencies
         uses: swatinem/rust-cache@v2
@@ -41,25 +42,117 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build and publish release via Tauri Action
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tagName: ${{ github.ref_name }}
-          releaseName: 'Janus ${{ github.ref_name }} (Apple Silicon)'
-          releaseBody: 'Release ${{ github.ref_name }} of Janus for macOS (Apple Silicon / aarch64).'
-          releaseDraft: false
-          prerelease: false
-          args: --target aarch64-apple-darwin --bundles app,dmg
-          includeUpdaterJson: false
+      - name: Verify frontend build, Rust tests, and clippy
+        run: |
+          pnpm build
+          cargo test --manifest-path src-tauri/Cargo.toml
+          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
-      - name: Package and upload .app.tar.gz artifact
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Build macOS bundles (.app & .dmg)
+        run: pnpm tauri build --target aarch64-apple-darwin --bundles app,dmg
+
+      - name: Stage macOS release assets
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          BUNDLE_DIR="src-tauri/target/aarch64-apple-darwin/release/bundle"
+          cp "$BUNDLE_DIR"/dmg/*.dmg release-assets/
+          tar -czf "release-assets/Jan-${{ github.ref_name }}-temp.tar.gz" -C "$BUNDLE_DIR/macos" "Janus.app"
+          mv "release-assets/Jan-${{ github.ref_name }}-temp.tar.gz" "release-assets/Janus-${{ github.ref_name }}-aarch64-apple-darwin.app.tar.gz"
+
+      - name: Upload macOS build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-assets
+          path: release-assets/*
+
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: clippy
+
+      - name: Cache Rust dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify frontend build, Rust tests, and clippy
+        run: |
+          pnpm build
+          cargo test --manifest-path src-tauri/Cargo.toml
+          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Build Windows bundles (NSIS .exe & .msi)
+        run: pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis,msi
+
+      - name: Stage Windows release assets
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          $BundleDir = "src-tauri/target/x86_64-pc-windows-msvc/release/bundle"
+          Copy-Item "$BundleDir/nsis/*.exe" release-assets/
+          Copy-Item "$BundleDir/msi/*.msi" release-assets/
+          $PortableZip = "release-assets/Janus-${{ github.ref_name }}-x86_64-pc-windows-msvc-portable.zip"
+          Compress-Archive -Path "src-tauri/target/x86_64-pc-windows-msvc/release/janus.exe" -DestinationPath $PortableZip -Force
+
+      - name: Upload Windows build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-assets
+          path: release-assets/*
+
+  publish-release:
+    needs: [build-macos, build-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          APP_DIR="src-tauri/target/aarch64-apple-darwin/release/bundle/macos"
-          ARCHIVE="Janus-${{ github.ref_name }}-aarch64-apple-darwin.app.tar.gz"
-          tar -czf "$ARCHIVE" -C "$APP_DIR" "Janus.app"
-          gh release upload "${{ github.ref_name }}" "$ARCHIVE" --clobber
+          TAG="${{ github.ref_name }}"
+          NOTES=$(cat <<EOF
+          Release ${TAG} of Janus for **Windows (x64)** and **macOS (Apple Silicon)**.
+
+          ### Downloads
+          - **Windows (x64)**: NSIS installer (\`*_x64-setup.exe\`), MSI installer (\`*_x64_en-US.msi\`), or portable executable (\`*-x86_64-pc-windows-msvc-portable.zip\`)
+          - **macOS (Apple Silicon / aarch64)**: Disk image (\`*_aarch64.dmg\`) or app archive (\`*.app.tar.gz\`)
+          EOF
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* --title "Janus ${TAG}" --notes "$NOTES"
+          fi

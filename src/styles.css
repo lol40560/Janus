@@ -2,7 +2,7 @@
 
 :root {
   color-scheme: dark;
-  font-family: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
   font-size: 13px;
   --rail: #0f1012;
   --surface: #141518;
@@ -14,7 +14,7 @@
   --muted: #5a5e68;
   --accent: #5e6ad2;
   --top-light: linear-gradient(180deg, rgba(255, 255, 255, 0.03) 0%, transparent 120px);
-  --mono: "JetBrains Mono", "SF Mono", ui-monospace, monospace;
+  --mono: "JetBrains Mono", "SF Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
   --duration: 160ms;
   --motion: var(--duration) cubic-bezier(0.2, 0, 0, 1);
 }

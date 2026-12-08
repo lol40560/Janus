@@ -4,12 +4,35 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{de::DeserializeOwned, Serialize};
 use std::{
     fs,
-    os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
     time::Duration,
 };
 use tauri::{AppHandle, Manager, State};
+
+fn path_to_bytes(path: &Path) -> Vec<u8> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        path.as_os_str().as_bytes().to_vec()
+    }
+    #[cfg(not(unix))]
+    {
+        path.to_string_lossy().as_bytes().to_vec()
+    }
+}
+
+fn bytes_to_path(bytes: Vec<u8>) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        PathBuf::from(std::ffi::OsString::from_vec(bytes))
+    }
+    #[cfg(not(unix))]
+    {
+        PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())
+    }
+}
 
 const DB_FILE: &str = "janus.sqlite3";
 const LEGACY_DB_FILES: &[&str] = &["edge-rail.sqlite3", "rail.db"];
@@ -303,7 +326,7 @@ impl ShelfStore {
                     params![
                         draft.kind,
                         draft.name,
-                        draft.path.as_ref().map(|path| path.as_os_str().as_bytes()),
+                        draft.path.as_ref().map(|path| path_to_bytes(path)),
                         draft.text,
                         width,
                         height, draft.is_dir, draft.size_bytes.and_then(|bytes| i64::try_from(bytes).ok()), draft.badge,
@@ -447,8 +470,12 @@ pub async fn shelf_copy(app: AppHandle, id: i64) -> Result<(), String> {
 #[tauri::command]
 pub async fn shelf_reveal(app: AppHandle, id: i64) -> Result<(), String> {
     let file_path = app.state::<ShelfStore>().contents(id)?.file_path;
-    let path = file_path.ok_or_else(|| "This item has no Finder location".to_owned())?;
-    fs_ops::reveal(&PathBuf::from(std::ffi::OsString::from_vec(path)))
+    #[cfg(target_os = "macos")]
+    let missing = "This item has no Finder location";
+    #[cfg(not(target_os = "macos"))]
+    let missing = "This item has no File Explorer location";
+    let path = file_path.ok_or_else(|| missing.to_owned())?;
+    fs_ops::reveal(&bytes_to_path(path))
 }
 
 #[tauri::command]

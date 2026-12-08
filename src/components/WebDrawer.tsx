@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { shortcuts } from '../platform';
 import { web, type BrowserAction, type WebApp, type WebDraft } from '../rail';
 import { Icon } from './Icon';
 
 const emptyDraft: WebDraft = { title: '', url: '', mobile: false };
 const actions = [
-  ['back', 'Go back'], ['forward', 'Go forward'], ['reload', 'Reload (⌘R)'],
+  ['back', 'Go back'], ['forward', 'Go forward'], ['reload', `Reload (${shortcuts.reload})`],
 ] as const;
 const signInLabels = { discord: 'Discord QR sign-in', spotify: 'Spotify email sign-in' };
 
