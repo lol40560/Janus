@@ -3,7 +3,8 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { shortcuts } from '../platform';
 import {
   isLocalhostUrl, obsidian, remoteAi, type AiSettings, type ColabRuntimeState, type ImageAttachment,
-  type LocalModelState, type ObsidianNoteMeta, type ProfileId, type TodayContextSnapshot,
+  type IntegrationsStatus, type LocalModelState, type ObsidianNoteMeta, type ProfileId,
+  type TodayContextSnapshot,
 } from '../rail';
 import { Icon } from './Icon';
 import { ResponseSheet } from './ResponseSheet';
@@ -23,6 +24,7 @@ export function AiComposer({
   vaultConfigured,
   localModelState,
   todayContext,
+  integrationsStatus,
   onRefreshToday,
   discard,
   attachNote,
@@ -36,6 +38,7 @@ export function AiComposer({
   vaultConfigured: boolean;
   localModelState: LocalModelState;
   todayContext: TodayContextSnapshot;
+  integrationsStatus?: IntegrationsStatus;
   onRefreshToday: () => void;
   discard: (id: ImageAttachment['id']) => void;
   attachNote: (note: ObsidianNoteMeta) => void;
@@ -162,6 +165,7 @@ export function AiComposer({
         obsidianNotes: notes.map((note) => note.relPath),
         includeTodayContext: true,
         todayContext,
+        integrationsStatus,
       });
       setResponse(answer);
       setPrompt('');

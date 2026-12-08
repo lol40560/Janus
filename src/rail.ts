@@ -281,6 +281,7 @@ export const remoteAi = {
     obsidianNotes?: string[];
     includeTodayContext?: boolean;
     todayContext?: TodayContextSnapshot;
+    integrationsStatus?: IntegrationsStatus;
   }) => invoke<string>('ai_chat', { request }),
 };
 
@@ -299,6 +300,15 @@ export interface TodayScheduleContext {
 export interface TodayContextSnapshot {
   tasks: TodayTaskContext[];
   schedule: TodayScheduleContext[];
+}
+
+export interface IntegrationsStatus {
+  obsidianLinked: boolean;
+  obsidianVaultName?: string;
+  obsidianDailyNotePattern?: string;
+  obsidianMemoryNotePath?: string;
+  calendarSyncEnabled: boolean;
+  remindersSyncEnabled: boolean;
 }
 
 export interface ObsidianSettings {

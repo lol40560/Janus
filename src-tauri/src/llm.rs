@@ -744,6 +744,17 @@ pub struct TodayContextSnapshot {
     pub schedule: Vec<TodayScheduleContext>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct IntegrationsStatus {
+    pub obsidian_linked: bool,
+    pub obsidian_vault_name: Option<String>,
+    pub obsidian_daily_note_pattern: Option<String>,
+    pub obsidian_memory_note_path: Option<String>,
+    pub calendar_sync_enabled: bool,
+    pub reminders_sync_enabled: bool,
+}
+
 fn default_true() -> bool {
     true
 }
@@ -762,6 +773,8 @@ pub struct ChatRequest {
     include_today_context: bool,
     #[serde(default)]
     today_context: Option<TodayContextSnapshot>,
+    #[serde(default)]
+    integrations_status: Option<IntegrationsStatus>,
     use_capture: bool,
 }
 
@@ -803,13 +816,95 @@ fn fallback_today_snapshot(app: &AppHandle, day_str: &str) -> TodayContextSnapsh
     TodayContextSnapshot { tasks, schedule }
 }
 
+fn fallback_integrations_status(app: &AppHandle) -> IntegrationsStatus {
+    let obs = crate::obsidian::obsidian_settings(app.clone()).unwrap_or_default();
+    let vault_path = obs.vault_path.trim();
+    let obsidian_linked = !vault_path.is_empty();
+    let (obsidian_vault_name, obsidian_daily_note_pattern, obsidian_memory_note_path) =
+        if obsidian_linked {
+            let vault_name = std::path::Path::new(vault_path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .or_else(|| Some(vault_path.to_owned()));
+            let daily_pattern = if obs.daily_note_pattern.trim().is_empty() {
+                "{{YYYY-MM-DD}}.md".into()
+            } else {
+                obs.daily_note_pattern.trim().to_owned()
+            };
+            let memory_path = if obs.memory_note_path.trim().is_empty() {
+                "Janus/Memory.md".into()
+            } else {
+                obs.memory_note_path.trim().to_owned()
+            };
+            (vault_name, Some(daily_pattern), Some(memory_path))
+        } else {
+            (None, None, None)
+        };
+    let cal = crate::eventkit::config(app).unwrap_or_default();
+    IntegrationsStatus {
+        obsidian_linked,
+        obsidian_vault_name,
+        obsidian_daily_note_pattern,
+        obsidian_memory_note_path,
+        calendar_sync_enabled: cal.calendar_enabled,
+        reminders_sync_enabled: cal.reminders_enabled,
+    }
+}
+
+pub(crate) fn build_system_identity_prompt(integrations: &IntegrationsStatus) -> String {
+    let obsidian_line = if integrations.obsidian_linked {
+        let name = integrations
+            .obsidian_vault_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Vault");
+        let pattern = integrations
+            .obsidian_daily_note_pattern
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("{{YYYY-MM-DD}}.md");
+        let memory_path = integrations
+            .obsidian_memory_note_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Janus/Memory.md");
+        format!(
+            "- Obsidian Vault: CONNECTED (vault: {name}, daily note: {pattern}, memory note: {memory_path}). When saving or editing Obsidian notes, confirm naturally (e.g., \"Ready to save to `<target>`\") while emitting the structured action block."
+        )
+    } else {
+        "- Obsidian Vault: NOT LINKED. If the user asks to save, read, or edit Obsidian notes, tell them to select their vault folder in Janus → Settings → Integrations → Obsidian Vault, and do not emit fake Obsidian actions until linked.".into()
+    };
+
+    let calendar_line = if integrations.calendar_sync_enabled {
+        "- Apple Calendar Sync: ENABLED (events write directly to Apple Calendar and Janus Today timeline)."
+    } else {
+        "- Apple Calendar Sync: DISABLED (events still save to Janus Today timeline; enable Apple Calendar sync in Janus → Settings → Integrations)."
+    };
+
+    let reminders_line = if integrations.reminders_sync_enabled {
+        "- Apple Reminders Sync: ENABLED (tasks write directly to Apple Reminders and Janus Today queue)."
+    } else {
+        "- Apple Reminders Sync: DISABLED (tasks still save to Janus Today queue; enable Apple Reminders sync in Janus → Settings → Integrations)."
+    };
+
+    format!(
+        "You are the built-in AI assistant inside **Janus**, a native macOS desktop utility. Unlike a standalone web chatbot, you **DO** have direct integration with the user's macOS environment through Janus's structured action blocks (```rail-actions and ```obsidian-edit). When you emit those blocks, Janus renders native confirmation buttons that write directly to the user's local Obsidian Markdown files, Apple Calendar, Apple Reminders, and Today queue. **Never** claim that you cannot access files, external applications, or Obsidian, and never tell the user to install Obsidian Sync or third-party plugins.\n\nLive Integration Status:\n{obsidian_line}\n{calendar_line}\n{reminders_line}"
+    )
+}
+
 pub(crate) fn build_today_system_prompt(
     now: chrono::DateTime<chrono::Local>,
     snapshot: &TodayContextSnapshot,
     memory_note: Option<(&str, &str)>,
-    has_vault: bool,
+    integrations: &IntegrationsStatus,
 ) -> String {
     let mut parts = Vec::new();
+    parts.push(build_system_identity_prompt(integrations));
     parts.push(format!(
         "Current local time: {} ({}, {}).",
         now.format("%Y-%m-%d %H:%M"),
@@ -853,7 +948,7 @@ pub(crate) fn build_today_system_prompt(
         ));
     }
 
-    let obsidian_hint = if has_vault {
+    let obsidian_hint = if integrations.obsidian_linked {
         "  \"obsidian_tasks\": [ { \"content\": \"- [ ] Review spec\", \"target\": \"daily_note\" } ],\n  \"memory_updates\": [ { \"heading\": \"## Preferences & Workflow\", \"content\": \"- Prefers Tauri v2 + Rust\" } ]"
     } else {
         "  \"obsidian_tasks\": [],\n  \"memory_updates\": []"
@@ -871,7 +966,8 @@ pub(crate) fn build_today_system_prompt(
 Rules for ```rail-actions:
 - Omit ```rail-actions completely for normal Q&A, summaries, or prioritization without changes.
 - Use 24-hour HH:MM for start_time and YYYY-MM-DD for dates. Only include arrays with items (empty [] for others).
-- For memory_updates, use one of: "## Preferences & Workflow", "## Active Projects & Context", or "## Notes & Facts"."###,
+- For memory_updates, ONLY record durable facts, preferences, or active project details explicitly stated by the user—NEVER record your own explanations, guesses, assumptions, or general software trivia. Use one of: "## Preferences & Workflow", "## Active Projects & Context", or "## Notes & Facts".
+- If Obsidian Vault is NOT LINKED, keep "obsidian_tasks": [] and "memory_updates": [] (do not emit fake Obsidian actions)."###,
         now.format("%Y-%m-%d"),
         now.format("%Y-%m-%d")
     ));
@@ -930,6 +1026,10 @@ pub async fn ai_chat(app: AppHandle, request: ChatRequest) -> Result<String, Str
     }
     let mut note_sections = Vec::new();
     let mut system_sections = Vec::new();
+    let integrations = request
+        .integrations_status
+        .clone()
+        .unwrap_or_else(|| fallback_integrations_status(&app));
     if request.include_today_context {
         let now = chrono::Local::now();
         let today_str = now.format("%Y-%m-%d").to_string();
@@ -938,10 +1038,10 @@ pub async fn ai_chat(app: AppHandle, request: ChatRequest) -> Result<String, Str
             .clone()
             .unwrap_or_else(|| fallback_today_snapshot(&app, &today_str));
         let memory = crate::obsidian::read_memory_note_for_context(&app);
-        let has_vault = crate::obsidian::obsidian_settings(app.clone())
-            .is_ok_and(|s| !s.vault_path.trim().is_empty());
         let mem_ref = memory.as_ref().map(|(p, c)| (p.as_str(), c.as_str()));
-        system_sections.push(build_today_system_prompt(now, &snapshot, mem_ref, has_vault));
+        system_sections.push(build_today_system_prompt(now, &snapshot, mem_ref, &integrations));
+    } else {
+        system_sections.push(build_system_identity_prompt(&integrations));
     }
 
     let mut wants_obsidian_edit = false;
@@ -1878,19 +1978,58 @@ mod tests {
                 title: "Design Review".into(),
             }],
         };
+        let integrations = IntegrationsStatus {
+            obsidian_linked: true,
+            obsidian_vault_name: Some("MyVault".into()),
+            obsidian_daily_note_pattern: Some("Daily/{{YYYY-MM-DD}}.md".into()),
+            obsidian_memory_note_path: Some("Janus/Memory.md".into()),
+            calendar_sync_enabled: true,
+            reminders_sync_enabled: true,
+        };
         let prompt = build_today_system_prompt(
             chrono::Local::now(),
             &snapshot,
             Some(("Janus/Memory.md", "## Preferences & Workflow\n- Prefers Rust")),
-            true,
+            &integrations,
+        );
+        assert!(prompt.contains("built-in AI assistant inside **Janus**"));
+        assert!(prompt.contains("```rail-actions"));
+        assert!(prompt.contains("```obsidian-edit"));
+        assert!(prompt.contains("cannot access files, external applications, or Obsidian"));
+        assert!(prompt.contains("Obsidian Sync"));
+        assert!(prompt.contains(
+            "Obsidian Vault: CONNECTED (vault: MyVault, daily note: Daily/{{YYYY-MM-DD}}.md, memory note: Janus/Memory.md)"
+        ));
+        assert!(prompt.contains("Apple Calendar Sync: ENABLED"));
+        assert!(prompt.contains("Apple Reminders Sync: ENABLED"));
+        assert!(prompt.contains("explicitly stated by the user"));
+        assert!(prompt.contains("NEVER record your own explanations"));
+        assert!(
+            prompt.find("built-in AI assistant inside **Janus**").unwrap()
+                < prompt.find("Rules for ```rail-actions:").unwrap()
         );
         assert!(prompt.contains("Ship Janus"));
         assert!(prompt.contains("14:00–15:00: Design Review"));
         assert!(prompt.contains("Janus/Memory.md"));
         assert!(prompt.contains("Prefers Rust"));
-        assert!(prompt.contains("```rail-actions"));
         assert!(prompt.contains("calendar_events"));
         assert!(prompt.contains("memory_updates"));
+    }
+
+    #[test]
+    fn today_system_prompt_handles_unlinked_obsidian_and_disabled_sync() {
+        let snapshot = TodayContextSnapshot::default();
+        let integrations = IntegrationsStatus::default();
+        let prompt = build_today_system_prompt(chrono::Local::now(), &snapshot, None, &integrations);
+        assert!(prompt.contains("built-in AI assistant inside **Janus**"));
+        assert!(prompt.contains("cannot access files, external applications, or Obsidian"));
+        assert!(prompt.contains("Obsidian Vault: NOT LINKED"));
+        assert!(prompt.contains("Janus → Settings → Integrations → Obsidian Vault"));
+        assert!(prompt.contains("do not emit fake Obsidian actions"));
+        assert!(prompt.contains("Apple Calendar Sync: DISABLED"));
+        assert!(prompt.contains("Apple Reminders Sync: DISABLED"));
+        assert!(prompt.contains("\"obsidian_tasks\": []"));
+        assert!(prompt.contains("\"memory_updates\": []"));
     }
 
     #[test]

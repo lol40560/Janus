@@ -13,9 +13,9 @@ import { InterruptionParking, ParkedThoughts, QuickFocus } from './components/Fo
 import { PullTab } from './components/PullTab';
 import { civilDate, dayKey, monthDays, monthKey } from './dates';
 import { calendar, focusTimer, obsidian, rail, shelf, today, type CalendarEvent, type CalendarSettings,
-  type CalendarMonth, type CalendarSnapshot, type Day, type ImageAttachment, type ObsidianNoteMeta,
-  type ObsidianSettings, type PanelState, type RailState, type ShelfItem, type TodayContextSnapshot,
-  type FocusAction, type FocusNote, type FocusState, type TaskTarget } from './rail';
+  type CalendarMonth, type CalendarSnapshot, type Day, type ImageAttachment, type IntegrationsStatus,
+  type ObsidianNoteMeta, type ObsidianSettings, type PanelState, type RailState, type ShelfItem,
+  type TodayContextSnapshot, type FocusAction, type FocusNote, type FocusState, type TaskTarget } from './rail';
 
 const textInput = [
   'textarea', 'input:not([type])', 'input[type="text"]', 'input[type="search"]',
@@ -108,7 +108,8 @@ export function App() {
   const [schedule, setSchedule] = useState<TaskTarget>();
   const [attachments, setAttachments] = useState<ImageAttachment[]>([]);
   const [obsidianNotes, setObsidianNotes] = useState<ObsidianNoteMeta[]>([]);
-  const [obsidianVaultPath, setObsidianVaultPath] = useState('');
+  const [obsidianSettings, setObsidianSettings] = useState<ObsidianSettings>();
+  const obsidianVaultPath = obsidianSettings?.vaultPath.trim() ?? '';
   const [scheduleTime, setScheduleTime] = useState('09:00');
   const [notice, setNotice] = useState('');
   const shell = useRef<HTMLElement>(null);
@@ -359,8 +360,8 @@ export function App() {
           }
         }),
         subscribe<ObsidianSettings>('obsidian:changed', (next) => {
-          setObsidianVaultPath(next.vaultPath);
-          if (!next.vaultPath) setObsidianNotes([]);
+          setObsidianSettings(next);
+          if (!next.vaultPath.trim()) setObsidianNotes([]);
         }),
         subscribe<string>('shelf:error', report),
         subscribe<string>('rail:notice', report),
@@ -381,7 +382,7 @@ export function App() {
         rail.state(), shelf.list(), obsidian.settings(),
       ]);
       if (disposed) return;
-      setObsidianVaultPath(obsSettings.vaultPath);
+      setObsidianSettings(obsSettings);
       if (!receivedState) {
         setState(initialState);
         setPanelState(initialState.panelState);
@@ -464,6 +465,20 @@ export function App() {
         title: b.title ?? 'Focus',
       })),
   };
+
+  const obsidianVaultName = obsidianVaultPath
+    ? obsidianVaultPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || obsidianVaultPath
+    : undefined;
+  const integrationsStatus: IntegrationsStatus | undefined = obsidianSettings && appleSettings ? {
+    obsidianLinked: Boolean(obsidianVaultPath),
+    ...(obsidianVaultPath ? {
+      obsidianVaultName,
+      obsidianDailyNotePattern: obsidianSettings.dailyNotePattern || '{{YYYY-MM-DD}}.md',
+      obsidianMemoryNotePath: obsidianSettings.memoryNotePath || 'Janus/Memory.md',
+    } : {}),
+    calendarSyncEnabled: eventsAvailable,
+    remindersSyncEnabled: remindersAvailable,
+  } : undefined;
 
   const addTask = async (text: string, duration: number) => {
     await today.add(text, duration, day);
@@ -644,6 +659,7 @@ export function App() {
             vaultConfigured={Boolean(obsidianVaultPath)}
             localModelState={state?.localModelState ?? 'unloaded'}
             todayContext={todayContext}
+            integrationsStatus={integrationsStatus}
             onRefreshToday={refresh}
             discard={(id) => setAttachments((items) => items.filter((item) => item.id !== id))}
             attachNote={attachObsidianNote}

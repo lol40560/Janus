@@ -1,6 +1,6 @@
 [package]
 name = "janus"
-version = "0.3.0"
+version = "0.3.1"
 description = "Janus — minimalist right-edge peripheral workspace, timeline, and AI assistant"
 edition = "2021"
 
