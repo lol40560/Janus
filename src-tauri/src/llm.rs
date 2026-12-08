@@ -5,7 +5,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     ffi::{c_char, c_void},
-    sync::{atomic::AtomicBool, Mutex},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Mutex,
+    },
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, Manager};
@@ -197,12 +200,28 @@ struct LocalLifecycleState {
     last_local_inference_at: Option<Instant>,
 }
 
+struct LocalInFlightGuard<'a>(&'a AtomicUsize);
+
+impl<'a> LocalInFlightGuard<'a> {
+    fn acquire(counter: &'a AtomicUsize) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Self(counter)
+    }
+}
+
+impl Drop for LocalInFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 pub struct RemoteAi {
     client: Client,
     pub(crate) loopback_client: Client,
     pub capturing: AtomicBool,
     pub capture: Mutex<Option<String>>,
     lifecycle: Mutex<LocalLifecycleState>,
+    local_in_flight: AtomicUsize,
 }
 
 impl RemoteAi {
@@ -222,6 +241,7 @@ impl RemoteAi {
             capturing: AtomicBool::new(false),
             capture: Mutex::new(None),
             lifecycle: Mutex::new(LocalLifecycleState::default()),
+            local_in_flight: AtomicUsize::new(0),
         })
     }
 
@@ -994,6 +1014,7 @@ pub async fn ai_chat(app: AppHandle, request: ChatRequest) -> Result<String, Str
     };
     let managed_colab =
         config.active == ProfileId::Colab && config.colab_runtime.mode == ColabMode::Managed;
+    let mut _local_guard: Option<LocalInFlightGuard<'_>> = None;
     let reply = if managed_colab {
         let port = app
             .state::<crate::colab::ColabManager>()
@@ -1011,26 +1032,38 @@ pub async fn ai_chat(app: AppHandle, request: ChatRequest) -> Result<String, Str
             .await
             .map_err(network_error)?
     } else if config.active == ProfileId::Local {
+        _local_guard = Some(LocalInFlightGuard::acquire(&state.local_in_flight));
         let base = if profile.base_url.trim().is_empty() {
             config.local_backend.default_base_url()
         } else {
             profile.base_url.trim()
         };
         let url = local_endpoint(base, "chat/completions")?;
+        let ollama_target = local_ollama_target(&config);
         let managed_local = eligible_local_ollama_target(&config);
         let mut payload = json!({"model":model,"messages":messages,"stream":true});
         if let Some(target) = managed_local.as_ref() {
             payload["keep_alive"] = json!(format!("{}m", target.idle_minutes));
-            if state.local_model_state() == LocalModelState::Unloaded {
-                set_local_model_state(&app, LocalModelState::Loading);
-            }
         }
-        let sent = with_key(state.loopback_client.post(url), ProfileId::Local, profile)?
+        let was_unloaded =
+            ollama_target.is_some() && state.local_model_state() == LocalModelState::Unloaded;
+        if was_unloaded {
+            set_local_model_state(&app, LocalModelState::Loading);
+        }
+        let sent = match with_key(state.loopback_client.post(url), ProfileId::Local, profile)?
             .json(&payload)
             .send()
             .await
-            .map_err(|err| local_network_error(err, config.local_backend))?;
-        if managed_local.is_some() {
+        {
+            Ok(resp) => resp,
+            Err(err) => {
+                if was_unloaded {
+                    set_local_model_state(&app, LocalModelState::Unloaded);
+                }
+                return Err(local_network_error(err, config.local_backend));
+            }
+        };
+        if ollama_target.is_some() {
             set_local_model_state(&app, LocalModelState::Loaded);
         }
         sent
@@ -1135,19 +1168,17 @@ pub(crate) fn ollama_generate_url(base: &str) -> Option<Url> {
     Some(url)
 }
 
-pub(crate) fn eligible_local_ollama_target(prefs: &Preferences) -> Option<LocalOllamaTarget> {
-    if prefs.active != ProfileId::Local
-        || !prefs.local_model_auto_lifecycle
-        || prefs.local_backend != LocalBackend::Ollama
-    {
-        return None;
+pub(crate) fn local_ollama_manual_target(prefs: &Preferences) -> Result<LocalOllamaTarget, String> {
+    if prefs.local_backend != LocalBackend::Ollama {
+        return Err("Manual offload is only supported for local Ollama endpoints.".into());
     }
     let base = if prefs.local.base_url.trim().is_empty() {
         prefs.local_backend.default_base_url()
     } else {
         prefs.local.base_url.trim()
     };
-    let generate_url = ollama_generate_url(base)?;
+    let generate_url = ollama_generate_url(base)
+        .ok_or_else(|| "Manual offload requires a local Ollama URL (127.0.0.1 or localhost).".to_owned())?;
     let mut models = Vec::new();
     for raw in [&prefs.local.text_model, &prefs.local.vision_model] {
         let trimmed = raw.trim();
@@ -1156,14 +1187,28 @@ pub(crate) fn eligible_local_ollama_target(prefs: &Preferences) -> Option<LocalO
         }
     }
     if models.is_empty() {
-        return None;
+        return Err("Configure a local Ollama model in Settings first.".into());
     }
-    Some(LocalOllamaTarget {
+    Ok(LocalOllamaTarget {
         generate_url,
         models,
         idle_minutes: prefs.local_model_idle_minutes.clamp(1, 240),
         has_key: prefs.local.has_key,
     })
+}
+
+pub(crate) fn local_ollama_target(prefs: &Preferences) -> Option<LocalOllamaTarget> {
+    if prefs.active != ProfileId::Local {
+        return None;
+    }
+    local_ollama_manual_target(prefs).ok()
+}
+
+pub(crate) fn eligible_local_ollama_target(prefs: &Preferences) -> Option<LocalOllamaTarget> {
+    if !prefs.local_model_auto_lifecycle {
+        return None;
+    }
+    local_ollama_target(prefs)
 }
 
 pub(crate) fn should_idle_unload(
@@ -1229,13 +1274,14 @@ async fn send_ollama_preload(
     loaded_any
 }
 
-async fn send_ollama_unload(
+async fn send_ollama_unload_checked(
     client: &Client,
     url: &Url,
     models: &[String],
     timeout: Duration,
     bearer: Option<&str>,
-) {
+) -> Result<(), String> {
+    let mut first_err: Option<String> = None;
     for model in models {
         let mut req = client.post(url.clone()).timeout(timeout).json(&json!({
             "model": model,
@@ -1245,8 +1291,30 @@ async fn send_ollama_unload(
         if let Some(key) = bearer {
             req = req.bearer_auth(key);
         }
-        let _ = req.send().await;
+        let outcome = match req.send().await {
+            Ok(resp) => check_status(resp).map(|_| ()),
+            Err(err) => Err(local_network_error(err, LocalBackend::Ollama)),
+        };
+        if let Err(err) = outcome {
+            if first_err.is_none() {
+                first_err = Some(err);
+            }
+        }
     }
+    match first_err {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+async fn send_ollama_unload(
+    client: &Client,
+    url: &Url,
+    models: &[String],
+    timeout: Duration,
+    bearer: Option<&str>,
+) {
+    let _ = send_ollama_unload_checked(client, url, models, timeout, bearer).await;
 }
 
 pub async fn preload_local_models(app: &AppHandle) -> LocalModelState {
@@ -1306,7 +1374,60 @@ pub async fn unload_local_models(app: &AppHandle, timeout: Duration) {
 
 #[tauri::command]
 pub async fn ai_preload_local(app: AppHandle) -> Result<LocalModelState, String> {
-    Ok(preload_local_models(&app).await)
+    let state = app.state::<RemoteAi>();
+    if state.local_in_flight.load(Ordering::SeqCst) > 0 {
+        return Err("Wait for the current local AI request to finish.".into());
+    }
+    let prefs = config(&app)?;
+    let target = local_ollama_manual_target(&prefs)?;
+    let bearer = if target.has_key {
+        read_key(ProfileId::Local)?
+    } else {
+        None
+    };
+    set_local_model_state(&app, LocalModelState::Loading);
+    let ok = send_ollama_preload(
+        &state.loopback_client,
+        &target.generate_url,
+        &target.models,
+        target.idle_minutes,
+        bearer.as_deref(),
+    )
+    .await;
+    if ok {
+        set_local_model_state(&app, LocalModelState::Loaded);
+        Ok(LocalModelState::Loaded)
+    } else {
+        set_local_model_state(&app, LocalModelState::Unloaded);
+        Err("Could not reach Ollama. Start Ollama (port 11434) and try again.".into())
+    }
+}
+
+#[tauri::command]
+pub async fn ai_unload_local(app: AppHandle) -> Result<LocalModelState, String> {
+    let state = app.state::<RemoteAi>();
+    if state.local_in_flight.load(Ordering::SeqCst) > 0
+        || state.local_model_state() == LocalModelState::Loading
+    {
+        return Err("Wait for the current local AI request to finish before offloading.".into());
+    }
+    let prefs = config(&app)?;
+    let target = local_ollama_manual_target(&prefs)?;
+    let bearer = if target.has_key {
+        read_key(ProfileId::Local)?
+    } else {
+        None
+    };
+    send_ollama_unload_checked(
+        &state.loopback_client,
+        &target.generate_url,
+        &target.models,
+        Duration::from_secs(5),
+        bearer.as_deref(),
+    )
+    .await?;
+    set_local_model_state(&app, LocalModelState::Unloaded);
+    Ok(LocalModelState::Unloaded)
 }
 
 static LIFECYCLE_APP: Mutex<Option<AppHandle>> = Mutex::new(None);
@@ -1359,7 +1480,7 @@ pub fn install_local_lifecycle(app: AppHandle) {
         let _ = preload_local_models(&startup_app).await;
     });
 
-    // 60-second inactivity watchdog checking against localModelIdleMinutes (default 30m).
+    // 60-second inactivity watchdog checking against localModelIdleMinutes (default 10m).
     tauri::async_runtime::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(60));
         ticker.tick().await;
@@ -1371,8 +1492,11 @@ pub fn install_local_lifecycle(app: AppHandle) {
             let Some(target) = eligible_local_ollama_target(&prefs) else {
                 continue;
             };
-            let should_unload = app
-                .state::<RemoteAi>()
+            let state = app.state::<RemoteAi>();
+            if state.local_in_flight.load(Ordering::SeqCst) > 0 {
+                continue;
+            }
+            let should_unload = state
                 .lifecycle
                 .lock()
                 .ok()
@@ -1731,5 +1855,92 @@ mod tests {
         assert!(prompt.contains("```rail-actions"));
         assert!(prompt.contains("calendar_events"));
         assert!(prompt.contains("memory_updates"));
+    }
+
+    #[test]
+    fn manual_ollama_target_works_without_auto_lifecycle_and_rejects_invalid_configs() {
+        let mut prefs = Preferences {
+            active: ProfileId::Cloud,
+            local_backend: LocalBackend::Ollama,
+            local_model_auto_lifecycle: false,
+            ..Default::default()
+        };
+        prefs.local.base_url = "http://127.0.0.1:11434/v1".into();
+        prefs.local.text_model = "gemma3:4b".into();
+        prefs.local.vision_model = "gemma3:4b".into();
+
+        let target = local_ollama_manual_target(&prefs).unwrap();
+        assert_eq!(target.models, vec!["gemma3:4b"]);
+        assert_eq!(
+            target.generate_url.as_str(),
+            "http://127.0.0.1:11434/api/generate"
+        );
+        assert!(local_ollama_target(&prefs).is_none());
+
+        prefs.local_backend = LocalBackend::LmStudio;
+        assert!(local_ollama_manual_target(&prefs).is_err());
+
+        prefs.local_backend = LocalBackend::Ollama;
+        prefs.local.base_url = "http://192.168.1.5:11434/v1".into();
+        assert!(local_ollama_manual_target(&prefs).is_err());
+
+        prefs.local.base_url = "http://localhost:11434/v1".into();
+        prefs.local.text_model.clear();
+        prefs.local.vision_model.clear();
+        assert!(local_ollama_manual_target(&prefs).is_err());
+    }
+
+    #[test]
+    fn checked_unload_reports_success_and_http_errors() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let mut captured = Vec::new();
+            for status in ["200 OK", "500 Internal Server Error"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                captured.push(String::from_utf8_lossy(&buf[..n]).into_owned());
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: 13\r\n\r\n{{\"done\":true}}"
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+            captured
+        });
+
+        let client = Client::builder().redirect(Policy::none()).build().unwrap();
+        let url = ollama_generate_url(&format!("http://127.0.0.1:{port}/v1")).unwrap();
+        let models = vec!["gemma3:4b".to_owned()];
+        tauri::async_runtime::block_on(async {
+            assert!(
+                send_ollama_unload_checked(&client, &url, &models, Duration::from_secs(2), None)
+                    .await
+                    .is_ok()
+            );
+            let err =
+                send_ollama_unload_checked(&client, &url, &models, Duration::from_secs(2), None)
+                    .await
+                    .unwrap_err();
+            assert!(err.contains("HTTP 500"));
+        });
+
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].contains("\"keep_alive\":0"));
+        assert!(requests[1].contains("\"keep_alive\":0"));
+    }
+
+    #[test]
+    fn local_in_flight_guard_decrements_on_drop() {
+        let counter = AtomicUsize::new(0);
+        {
+            let _guard = LocalInFlightGuard::acquire(&counter);
+            assert_eq!(counter.load(Ordering::SeqCst), 1);
+        }
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
     }
 }

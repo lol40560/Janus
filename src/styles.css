@@ -1213,6 +1213,7 @@ button:disabled, select:disabled { opacity: 0.5; }
   min-width: 0;
 }
 .ai-bar-note {
+  min-width: 0;
   max-width: 112px;
   overflow: hidden;
   text-overflow: ellipsis;

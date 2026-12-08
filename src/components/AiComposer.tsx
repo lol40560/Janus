@@ -1,7 +1,7 @@
 import { listen } from '@tauri-apps/api/event';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
-  obsidian, remoteAi, type AiSettings, type ColabRuntimeState, type ImageAttachment,
+  isLocalhostUrl, obsidian, remoteAi, type AiSettings, type ColabRuntimeState, type ImageAttachment,
   type LocalModelState, type ObsidianNoteMeta, type ProfileId, type TodayContextSnapshot,
 } from '../rail';
 import { Icon } from './Icon';
@@ -50,6 +50,7 @@ export function AiComposer({
   const [aiSettings, setAiSettings] = useState<AiSettings>();
   const [colab, setColab] = useState<ColabRuntimeState>();
   const [runtimeBusy, setRuntimeBusy] = useState(false);
+  const [localBusy, setLocalBusy] = useState<'loading' | 'unloading' | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [vaultNotes, setVaultNotes] = useState<ObsidianNoteMeta[]>([]);
   const [mention, setMention] = useState<{ query: string; atStart: number; end: number } | null>(null);
@@ -129,6 +130,21 @@ export function AiComposer({
     finally { setRuntimeBusy(false); }
   };
 
+  const runLocalLifecycle = async (action: 'load' | 'unload') => {
+    if (localBusy || pending) return;
+    setLocalBusy(action === 'unload' ? 'unloading' : 'loading');
+    try {
+      if (action === 'unload') {
+        await remoteAi.unloadLocal();
+        notify('Local model offloaded.');
+      } else {
+        await remoteAi.preloadLocal();
+        notify('Local model loaded.');
+      }
+    } catch (error) { report(error); }
+    finally { setLocalBusy(null); }
+  };
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!prompt.trim() || pending) return;
@@ -193,7 +209,14 @@ export function AiComposer({
   const localLabel = aiSettings?.localBackend === 'lmstudio'
     ? 'Local · LM Studio'
     : 'Local · Ollama';
-  const localModelName = aiSettings?.local.textModel.trim();
+  const localModelName = aiSettings?.local.textModel.trim() || aiSettings?.local.visionModel.trim();
+  const canManageLocalOllama = Boolean(
+    isLocal
+    && aiSettings
+    && aiSettings.localBackend === 'ollama'
+    && isLocalhostUrl(aiSettings.local.baseUrl)
+    && localModelName,
+  );
 
   return (
     <div className="ai-dock">
@@ -229,7 +252,7 @@ export function AiComposer({
           <div className="ai-bar">
             <div className="ai-provider-wrap">
               {isColab && isManaged && <i className="ai-dot" data-phase={phase} aria-hidden="true" />}
-              {isLocal && aiSettings.localBackend === 'ollama' && aiSettings.localModelAutoLifecycle && (
+              {canManageLocalOllama && (
                 <i
                   className="ai-dot"
                   data-phase={localModelState === 'loaded' ? 'running' : localModelState === 'loading' ? 'starting' : 'stopped'}
@@ -249,9 +272,34 @@ export function AiComposer({
               </select>
             </div>
             {isLocal && (
-              <span className="ai-bar-note mono" title={localModelName || 'Set model in Settings → AI'}>
-                {localModelName || 'Set model in Settings'}
-              </span>
+              <div className="ai-bar-actions">
+                <span className="ai-bar-note mono" title={localModelName || 'Set model in Settings → AI'}>
+                  {localModelName || 'Set model in Settings'}
+                </span>
+                {canManageLocalOllama && (
+                  localBusy === 'unloading' ? (
+                    <button type="button" className="ai-runtime-btn" disabled>Offloading…</button>
+                  ) : localBusy === 'loading' || localModelState === 'loading' ? (
+                    <button type="button" className="ai-runtime-btn" disabled>Loading…</button>
+                  ) : localModelState === 'loaded' || !aiSettings?.localModelAutoLifecycle ? (
+                    <button
+                      type="button"
+                      className="ai-runtime-btn"
+                      disabled={pending}
+                      title={pending ? 'Wait for the current response to finish' : 'Offload local model from memory'}
+                      onClick={() => { void runLocalLifecycle('unload'); }}
+                    >Offload</button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="ai-runtime-btn"
+                      disabled={pending}
+                      title="Preload local model into memory"
+                      onClick={() => { void runLocalLifecycle('load'); }}
+                    >Load</button>
+                  )
+                )}
+              </div>
             )}
             {isColab && isManaged && (
               <div className="ai-bar-actions">

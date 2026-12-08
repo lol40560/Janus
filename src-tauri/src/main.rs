@@ -73,6 +73,7 @@ fn main() {
         llm::ai_test,
         llm::ai_local_models,
         llm::ai_preload_local,
+        llm::ai_unload_local,
         llm::ai_chat,
         colab::colab_status,
         colab::colab_install_cli,

@@ -1,7 +1,7 @@
 import { listen } from '@tauri-apps/api/event';
 import { useCallback, useEffect, useState } from 'react';
 import {
-  calendar, obsidian, remoteAi, type AiSettings, type CalendarList, type CalendarSettings,
+  calendar, isLocalhostUrl, obsidian, remoteAi, type AiSettings, type CalendarList, type CalendarSettings,
   type ColabConfig, type ColabGpu, type ColabRuntimeState, type LocalBackend,
   type ObsidianSettings, type ProfileId,
 } from '../rail';
@@ -11,17 +11,6 @@ const LOCAL_DEFAULT_URL: Record<LocalBackend, string> = {
   ollama: 'http://127.0.0.1:11434/v1',
   lmstudio: 'http://127.0.0.1:1234/v1',
 };
-
-function isLocalhostEndpoint(url: string) {
-  const trimmed = url.trim();
-  if (!trimmed) return true;
-  try {
-    const host = new URL(trimmed).hostname;
-    return host === 'localhost' || host === '127.0.0.1';
-  } catch {
-    return false;
-  }
-}
 
 const GPU_DEFAULT_MODEL: Record<ColabGpu, string> = {
   T4: 'qwen2.5vl:7b',
@@ -257,6 +246,16 @@ export function AiSettingsPanel({ report }: { report: (error: unknown) => void }
     finally { setPending(false); }
   };
 
+  const offloadLocal = async () => {
+    setPending(true);
+    setStatus('');
+    try {
+      await remoteAi.unloadLocal();
+      setStatus('Local model offloaded from memory.');
+    } catch (error) { setStatus(String(error)); }
+    finally { setPending(false); }
+  };
+
   const phase = colab?.phase ?? 'stopped';
   const runtimeStatus = colab?.error
     || (phase === 'running'
@@ -351,7 +350,7 @@ export function AiSettingsPanel({ report }: { report: (error: unknown) => void }
             {profile.hasKey && <label className="integration-toggle">
               <input type="checkbox" checked={removeKey} onChange={(event) => { setRemoveKey(event.target.checked); setKey(''); }} /> Remove saved key
             </label>}
-            {isLocal && settings.localBackend === 'ollama' && isLocalhostEndpoint(profile.baseUrl) && (
+            {isLocal && settings.localBackend === 'ollama' && isLocalhostUrl(profile.baseUrl) && (
               <label className="integration-toggle">
                 <input
                   type="checkbox"
@@ -423,6 +422,13 @@ export function AiSettingsPanel({ report }: { report: (error: unknown) => void }
             <button type="submit">Save profile</button>
             <button type="button" disabled={!isLocal && !profile.baseUrl.trim()} onClick={() => { void save(true); }}>Test connection</button>
             {isLocal && <button type="button" onClick={() => { void refreshModels(); }}>Refresh models</button>}
+            {isLocal && settings.localBackend === 'ollama' && isLocalhostUrl(profile.baseUrl) && (
+              <button
+                type="button"
+                disabled={!profile.textModel.trim() && !profile.visionModel.trim()}
+                onClick={() => { void offloadLocal(); }}
+              >Offload model</button>
+            )}
           </div>
         )}
       </fieldset>

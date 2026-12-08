@@ -202,6 +202,17 @@ export const music = {
 
 export type ProfileId = 'cloud' | 'colab' | 'local';
 export type LocalBackend = 'ollama' | 'lmstudio';
+
+export function isLocalhostUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return true;
+  try {
+    const host = new URL(trimmed).hostname;
+    return host === 'localhost' || host === '127.0.0.1';
+  } catch {
+    return false;
+  }
+}
 export type ColabMode = 'managed' | 'tunnel';
 export type ColabGpu = 'T4' | 'L4' | 'A100' | 'H100';
 export interface ColabConfig {
@@ -254,6 +265,7 @@ export const remoteAi = {
   localModels: (baseUrl?: string, backend?: LocalBackend, key?: string) =>
     invoke<string[]>('ai_local_models', { baseUrl, backend, key }),
   preloadLocal: () => invoke<LocalModelState>('ai_preload_local'),
+  unloadLocal: () => invoke<LocalModelState>('ai_unload_local'),
   colabStatus: () => invoke<ColabRuntimeState>('colab_status'),
   colabInstallCli: () => invoke<ColabRuntimeState>('colab_install_cli'),
   colabStart: (runtime?: ColabConfig, textModel?: string, visionModel?: string) =>
