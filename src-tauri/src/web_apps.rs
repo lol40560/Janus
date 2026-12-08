@@ -595,7 +595,7 @@ pub fn web_present(app: AppHandle, id: i64, bounds: Bounds) -> Result<(), String
             .map_err(|error| error.to_string())?;
         view.set_size(LogicalSize::new(bounds.width, bounds.height))
             .map_err(|error| error.to_string())?;
-        unsafe { panel::show_browser(ptr, 1usize as *mut c_void, bounds.array()) };
+        unsafe { panel::show_browser(ptr, std::ptr::dangling_mut::<c_void>(), bounds.array()) };
     }
     if !same {
         view.show().map_err(|error| error.to_string())?;

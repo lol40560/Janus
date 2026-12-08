@@ -265,7 +265,7 @@ fn hbitmap_to_dynamic_image(
     if copied == 0 {
         return Err("Could not read video thumbnail pixels".into());
     }
-    for px in bgra.chunks_exact_mut(4) {
+    for px in bgra.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
         px[3] = 255;
     }
@@ -541,7 +541,12 @@ pub fn capture_screen_region() -> Result<Option<String>, String> {
     let len = (vw as usize) * (vh as usize) * 4;
     let bright_slice = unsafe { std::slice::from_raw_parts(bright_bits.cast::<u8>(), len) };
     let dim_slice = unsafe { std::slice::from_raw_parts_mut(dim_bits.cast::<u8>(), len) };
-    for (dst, src) in dim_slice.chunks_exact_mut(4).zip(bright_slice.chunks_exact(4)) {
+    for (dst, src) in dim_slice
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(bright_slice.as_chunks::<4>().0)
+    {
         dst[0] = ((u16::from(src[0]) * 55) / 100) as u8;
         dst[1] = ((u16::from(src[1]) * 55) / 100) as u8;
         dst[2] = ((u16::from(src[2]) * 55) / 100) as u8;
@@ -633,7 +638,7 @@ pub fn capture_screen_region() -> Result<Option<String>, String> {
         for row in top..bottom {
             let row_start = (row as usize) * stride + (left as usize) * 4;
             let row_end = row_start + (cw as usize) * 4;
-            for px in bright_slice[row_start..row_end].chunks_exact(4) {
+            for px in bright_slice[row_start..row_end].as_chunks::<4>().0 {
                 rgba.push(px[2]);
                 rgba.push(px[1]);
                 rgba.push(px[0]);

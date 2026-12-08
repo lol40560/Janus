@@ -211,9 +211,6 @@ unsafe fn rail_panel_animate_width(panel: *mut c_void, active: bool) {
 }
 
 #[cfg(target_os = "windows")]
-unsafe fn rail_panel_attach_browser(_panel: *mut c_void, _browser: *mut c_void) {}
-
-#[cfg(target_os = "windows")]
 unsafe fn rail_panel_browser_bounds(
     _panel: *mut c_void,
     _browser: *mut c_void,
@@ -227,16 +224,6 @@ unsafe fn rail_panel_browser_bounds(
 #[cfg(target_os = "windows")]
 unsafe fn rail_panel_active_browser(panel: *mut c_void, browser: *mut c_void) {
     crate::windows_panel::set_browser_active(panel, !browser.is_null());
-}
-
-#[cfg(target_os = "windows")]
-unsafe fn rail_panel_arm_media_drag(
-    _panel: *mut c_void,
-    _path: *const std::ffi::c_char,
-    _poster: *const std::ffi::c_char,
-    _x: f64,
-    _y: f64,
-) {
 }
 
 #[cfg(target_os = "windows")]
@@ -603,6 +590,7 @@ pub fn install(app: AppHandle, webview: *mut c_void) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 pub fn reveal() {
     with_rail(Rail::open);
 }
@@ -1289,6 +1277,7 @@ pub fn shelf_active(active: bool) {
     });
 }
 
+#[cfg(target_os = "macos")]
 pub fn arm_media_drag(path: &std::ffi::CStr, poster: &std::ffi::CStr, x: f64, y: f64) {
     if !(x.is_finite() && y.is_finite()) {
         return;
@@ -1345,6 +1334,7 @@ pub fn browser_can_show() -> bool {
     .unwrap_or(false)
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) unsafe fn attach_browser(panel: *mut c_void, browser: *mut c_void) {
     rail_panel_attach_browser(panel, browser);
 }

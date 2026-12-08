@@ -56,7 +56,7 @@ impl MonitorInfoData {
         pt.x == self.right && pt.y >= self.top && pt.y < self.bottom
     }
 
-    fn to_sample(&self, pt: POINT, left_down: bool, reduce_motion: bool) -> ScreenSample {
+    fn to_sample(self, pt: POINT, left_down: bool, reduce_motion: bool) -> ScreenSample {
         let scale = self.scale.max(1.0);
         ScreenSample {
             id: self.id,

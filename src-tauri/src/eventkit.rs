@@ -148,9 +148,9 @@ pub async fn calendar_snapshot(app: AppHandle, day: Option<String>) -> Result<Va
     #[cfg(not(target_os = "macos"))]
     {
         let _ = app;
-        return Ok(
+        Ok(
             json!({"calendars":[], "events":[], "reminders":[], "calendarAuthorized":true, "remindersAuthorized":true}),
-        );
+        )
     }
     #[cfg(target_os = "macos")]
     {
