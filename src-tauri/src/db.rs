@@ -471,7 +471,7 @@ mod tests {
             let path = root.path().join(format!("fixture.{extension}"));
             let contents: &[u8] = match extension {
                 "ts" => b"const value = 42;",
-                "png" => include_bytes!("../icons/icon.png"),
+                "png" => include_bytes!("../icons/32x32.png"),
                 "svg" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="30" height="12"><rect width="30" height="12"/></svg>"#,
                 _ => b"sample binary",
             };
@@ -518,7 +518,7 @@ mod tests {
                 Incoming::Path(fixture.clone()),
                 Incoming::Path(directory.clone()),
                 Incoming::Text("  use indentation\n    here".into()),
-                Incoming::Image(include_bytes!("../icons/icon.png").to_vec()),
+                Incoming::Image(include_bytes!("../icons/32x32.png").to_vec()),
             ])
             .unwrap();
         assert_eq!(
